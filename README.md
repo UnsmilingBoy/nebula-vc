@@ -224,3 +224,16 @@ Recommended next steps for a large public deployment:
 2. Store desktop refresh tokens in the OS credential manager (DPAPI/Keychain) rather than a `0600` JSON file, and add OAuth/passkey login.
 3. Add Prometheus metrics on the API (`/metrics` behind auth/internal network) and LiveKit webhook handlers to drive presence from SFU events directly.
 4. For mobile: wrap `client/dist` with Capacitor (shares 100% of UI and LiveKit SDK support) or build native shells calling the same `/api/v1` + WebSocket contracts. `NebulaClient` interface isolates platform-specific code.
+
+
+## Troubleshooting: deployed stack, voice won't connect, or desktop app stuck on connect
+
+1. **Desktop app must connect to your public HTTPS domain (Caddy mode).**
+   In production Caddy mode (`deploy/docker-compose.caddy.yml`), `8080` and `5173` are bound to `127.0.0.1` on the VPS only. From another machine, `http://SERVER_IP:8080` will never connect. Enter your domain, e.g. `https://nebula.yourdomain.com` (do not use the `rtc.` subdomain or paste `/api/v1`).
+2. **LiveKit requires its public IP via `--node-ip`.**
+   Docker bridge NAT otherwise advertises internal `172.20.x.x` candidates and NAT-mangled srflx ports, causing ICE to time out after ~15s (`SIGNAL_SOURCE_CLOSE` with `sessionDuration: 0`).
+   Compose passes `--node-ip $LIVEKIT_NODE_IP` directly (verified CLI flag). Set `LIVEKIT_NODE_IP=<public IPv4>` in `.env` and recreate LiveKit.
+3. **TURN relay ports must be open.**
+   Built-in TURN listens on `3478/udp` and allocates relay ports `30000-30100/udp` (published in `docker-compose.yml`). Open both in your VPS firewall and cloud security group.
+4. **WebView2 runtime errors on Windows (window never renders).**
+   If WebView2 on a Windows PC is broken, run `nebula-desktop-amd64-installer.exe` — it downloads and installs Microsoft's official WebView2 Evergreen Runtime automatically. Rebuild it with `wails build -nsis -webview2 download` from `desktop/` (requires NSIS).

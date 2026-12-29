@@ -19,7 +19,6 @@ export default function App() {
   const viewMode = useStore((s) => s.viewMode);
   const rightOpen = useStore((s) => s.rightOpen);
   const reduceEffects = useStore((s) => s.reduceEffects);
-  const toast = useStore((s) => s.toast);
   const boot = useStore((s) => s.boot);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -40,6 +39,7 @@ export default function App() {
 
   if (booting) {
     return (
+      <>
       <div className="flex min-h-[100dvh] w-screen flex-col items-center justify-center bg-bg text-ink">
         <div className="relative mb-5 flex h-20 w-20 items-center justify-center rounded-full border-2 border-accent/60 shadow-glow">
           <span className="text-xl font-black tracking-tighter text-accent">N</span>
@@ -48,10 +48,12 @@ export default function App() {
         <h1 className="text-lg font-bold tracking-tight">Nebula</h1>
         <p className="mt-1.5 text-xs text-muted">Connecting to your server...</p>
       </div>
+      <ToastHost />
+      </>
     );
   }
 
-  if (connectionError) return <ConnectionGate />;
+  if (connectionError) return (<><ConnectionGate /><ToastHost /></>);
 
   return (
     <div className="relative flex h-[100dvh] w-screen overflow-hidden bg-bg/10 text-ink">
@@ -73,24 +75,32 @@ export default function App() {
       <MembersModal />
       <StartDMModal />
 
-      <AnimatePresence>
-        {toast && (
-          <motion.div
-            key={toast.id}
-            initial={{ opacity: 0, y: 16, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 10, scale: 0.96 }}
-            transition={{ duration: reduceEffects ? 0 : 0.2 }}
-            role="status"
-            aria-live="polite"
-            className={`fixed bottom-24 left-1/2 z-[80] flex max-w-[min(520px,90vw)] -translate-x-1/2 items-center gap-2 rounded-panel border px-4 py-2.5 text-xs shadow-float backdrop-blur-xl ${
-              toast.tone === 'error' ? 'border-danger/35 bg-danger/20 text-ink' : toast.tone === 'success' ? 'border-accent/40 bg-accent/15 text-ink' : 'border-white/15 bg-surface/95 text-ink'
-            }`}
-          >
-            <span className="leading-relaxed">{toast.message}</span>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <ToastHost />
     </div>
+  );
+}
+
+function ToastHost() {
+  const toast = useStore((s) => s.toast);
+  const reduceEffects = useStore((s) => s.reduceEffects);
+  return (
+    <AnimatePresence>
+      {toast && (
+        <motion.div
+          key={toast.id}
+          initial={{ opacity: 0, y: 16, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 10, scale: 0.96 }}
+          transition={{ duration: reduceEffects ? 0 : 0.2 }}
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-24 left-1/2 z-[80] flex max-w-[min(520px,90vw)] -translate-x-1/2 items-center gap-2 rounded-panel border px-4 py-2.5 text-xs shadow-float backdrop-blur-xl ${
+            toast.tone === 'error' ? 'border-danger/35 bg-danger/20 text-ink' : toast.tone === 'success' ? 'border-accent/40 bg-accent/15 text-ink' : 'border-white/15 bg-surface/95 text-ink'
+          }`}
+        >
+          <span className="leading-relaxed">{toast.message}</span>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

@@ -1,5 +1,6 @@
 # LiveKit SFU configuration — self-hosted Nebula.
 # Sensitive values (keys, Redis password) are overridden by LIVEKIT_* environment variables in Docker Compose.
+# The public node IP is passed via the --node-ip CLI flag in docker-compose.yml (LIVEKIT_NODE_IP in .env).
 port: 7880
 bind_addresses:
   - "0.0.0.0"
@@ -7,6 +8,7 @@ rtc:
   tcp_port: 7881
   udp_port: 7882
   use_external_ip: false
+  allow_tcp_fallback: true
   congestion_control:
     enabled: true
 redis:
@@ -14,6 +16,9 @@ redis:
 turn:
   enabled: true
   udp_port: 3478
+  relay_range_start: 30000
+  relay_range_end: 30100
+  external_tls: false
 logging:
   level: info
   json: true

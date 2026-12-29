@@ -3,7 +3,7 @@ import type {
   BotState, DMThread, Message, Participant, PresencePatch, Room, Server, ServerMember, SessionInfo, User,
 } from '@/types/models';
 import { getClient, getLiveClient, useDemoMode, useLiveMode } from '@/services/runtime';
-import { ApiError, HttpNebulaClient, isWails } from '@/services/http-client';
+import { ApiError, HttpNebulaClient, isWails, normalizeServerOrigin } from '@/services/http-client';
 import type { LiveKitSession } from '@/services/livekit-session';
 import { normalizeZoneMeta, shouldHearZone, type ZoneMeta } from '@/services/hearing';
 import type { RemoteParticipant } from 'livekit-client';
@@ -387,37 +387,74 @@ export const useStore = create<StoreState>((set, get) => {
       }
     },
 
-    connectToOrigin: async (origin: string) => {
-      const clean = origin.trim().replace(/\/$/, '');
-      set({ booting: true });
+    connectToOrigin: async (rawOrigin: string) => {
+      let clean: string;
       try {
-        const res = await fetch(`${clean}/health`, { signal: AbortSignal.timeout(4000) });
-        if (!res.ok) throw new Error('Server did not pass health check');
-        await getClient().logout().catch(() => {});
-        await lk?.disconnect();
-        lk = null;
+        clean = normalizeServerOrigin(rawOrigin);
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Enter a valid server address.', 'error');
+        return;
+      }
+      if (!clean) {
+        notify('Enter your server address first.', 'error');
+        return;
+      }
+
+      const wasOnGate = Boolean(get().connectionError);
+      const prevOrigin = get().apiOrigin;
+      set({ booting: true, ...(wasOnGate ? { connectionError: null } : {}) });
+
+      try {
+        const res = await fetch(`${clean}/health`, { signal: AbortSignal.timeout(8000) });
+        if (!res.ok) throw new Error('The server did not respond to its health check.');
+
+        if (lk) { await lk.disconnect().catch(() => {}); lk = null; lkPlanetId = null; }
         localStorage.setItem('nebula.apiOrigin', clean);
         if (isWails() && window.go?.main?.App?.SetServerURL) {
-          await window.go.main.App.SetServerURL(clean);
+          const bridgeErr = await window.go.main.App.SetServerURL(clean);
+          if (bridgeErr) throw new Error(String(bridgeErr));
         }
+
+        if (clean !== prevOrigin) {
+          await getClient().logout().catch(() => {});
+          getLiveClient().clearTokens();
+        }
+
         const http = useLiveMode(clean);
-        // Replace module live client reference by going through fresh instance.
-        const nick = localStorage.getItem('nebula.guestNickname') || `Traveler-${Math.floor(100 + Math.random() * 899)}`;
-        const guest = await http.guestLogin(nick);
-        rt?.close();
-        rt = http.connectRealtime(guest.accessToken, { onEvent: (e, p) => handleRealtime(e, p), onStatus: (s) => set({ connectionStatus: s === 'connected' ? 'online' : 'connecting' }) });
-        set({ mode: 'live', connectionStatus: 'online', apiOrigin: clean, user: guest.user, session: guest.session, activeRoomId: null });
-        const servers = await http.listServers();
-        set({ servers });
-        if (servers.length) {
-          await loadServerData(servers[0].id);
-          await enterInitialRoom();
+        http.setOrigin(clean);
+        let auth = await http.restoreSession();
+        if (!auth) {
+          const nick = localStorage.getItem('nebula.guestNickname') || `Traveler-${Math.floor(100 + Math.random() * 899)}`;
+          auth = await http.guestLogin(nick);
+          localStorage.setItem('nebula.guestNickname', nick);
         }
-        notify(`Connected to ${clean} as ${guest.user.displayName}`, 'success');
+
+        set({
+          mode: 'live', booting: false, connectionStatus: 'online', connectionError: null,
+          apiOrigin: http.getOrigin(), user: auth.user, session: auth.session,
+          activeRoomId: null, messages: {}, botByRoom: {}, viewMode: 'map', activeDMId: null,
+          servers: [],
+        });
+        connectRealtimeBridge(http);
+        startPresenceLoop();
+
+        try {
+          const servers = await http.listServers();
+          set({ servers });
+          if (servers.length) {
+            await loadServerData(servers[0].id);
+            await enterInitialRoom();
+          }
+        } catch {
+          notify('Connected, but loading servers took too long. Try opening Servers.', 'info');
+        }
+        notify(`Connected as ${auth.user.displayName}`, 'success');
       } catch (e) {
-        const msg = e instanceof Error ? e.message : 'Could not reach that server.';
-        set({ connectionError: clean || msg });
-        notify('Could not reach that server. Check the address and try again.', 'error');
+        const detail = e instanceof Error ? e.message : 'Could not reach the server.';
+        if (wasOnGate || !get().user) {
+          set({ connectionError: clean, connectionStatus: 'offline' });
+        }
+        notify(`Could not connect: ${detail}`, 'error');
       } finally {
         set({ booting: false });
       }

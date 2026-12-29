@@ -45,15 +45,15 @@ services:
     logging: *default-logging
     image: livekit/livekit-server:v1.14.1
     restart: unless-stopped
-    command: ["--config", "/etc/livekit.yaml"]
+    # --node-ip is an explicit LiveKit CLI flag. It makes LiveKit advertise the server's public IPv4
+    # (and advertise TURN on that IP) instead of internal Docker bridge IPs like 172.20.x.x.
+    command: ["--config", "/etc/livekit.yaml", "--node-ip", "${LIVEKIT_NODE_IP:?Set LIVEKIT_NODE_IP to your server public IPv4 in .env}"]
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET}"
       LIVEKIT_REDIS_ADDRESS: redis:6379
       LIVEKIT_REDIS_PASSWORD: ${REDIS_PASSWORD}
-      LIVEKIT_RTC_NODE_IP: ${LIVEKIT_NODE_IP:-127.0.0.1}
-      LIVEKIT_TURN_DOMAIN: ${TURN_DOMAIN:-localhost}
-      LIVEKIT_TURN_CERT_FILE: ${TURN_CERT_FILE:-}
-      LIVEKIT_TURN_KEY_FILE: ${TURN_KEY_FILE:-}
+    sysctls:
+      net.core.rmem_max: "8388608"
     volumes:
       - ./deploy/livekit/livekit.yaml:/etc/livekit.yaml:ro
     ports:
@@ -61,6 +61,7 @@ services:
       - "7881:7881"
       - "7882:7882/udp"
       - "3478:3478/udp"
+      - "30000-30100:30000-30100/udp"
     depends_on:
       redis:
         condition: service_healthy

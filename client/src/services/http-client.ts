@@ -40,6 +40,28 @@ export function setStoredApiOrigin(origin: string) {
   localStorage.setItem(API_ORIGIN_STORAGE, origin.replace(/\/$/, ''));
 }
 
+/**
+ * Accepts domain-only ("nebula.example.com"), full HTTPS URL, LAN http://host:8080, or URLs with /api/v1 pasted in.
+ * Returns normalized origin (no trailing slash, no /api/v1 suffix).
+ */
+export function normalizeServerOrigin(raw: string): string {
+  let s = raw.trim();
+  if (!s) return '';
+  s = s.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
+  if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    throw new Error('Enter a valid address like https://nebula.yourdomain.com');
+  }
+  if (!u.hostname) throw new Error('Server address is missing a domain name.');
+  let path = u.pathname.replace(/\/+$/, '');
+  path = path.replace(/\/api\/v1$/i, '').replace(/\/api$/i, '').replace(/\/health$/i, '');
+  const port = u.port ? `:${u.port}` : '';
+  return `${u.protocol}//${u.hostname}${port}${path}`;
+}
+
 export class HttpNebulaClient implements NebulaClient {
   readonly kind = 'live' as const;
   private accessToken: string | null = null;

@@ -54,7 +54,11 @@ func Load() (Config, error) {
 		LiveKitPublicURL:   getEnv("LIVEKIT_PUBLIC_URL", "ws://localhost:7880"),
 		LiveKitInternalURL: getEnv("LIVEKIT_INTERNAL_URL", "ws://localhost:7880"),
 		YouTubeAPIKey:      os.Getenv("YOUTUBE_API_KEY"),
-		CORSAllowedOrigins: splitCSV(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:1420,http://wails.localhost,http://localhost:34115,wails://wails,app://wails")),
+		CORSAllowedOrigins: mergeOrigins(
+			splitCSV(getEnv("CORS_ALLOWED_ORIGINS", "https://localhost,http://localhost:5173")),
+			// Desktop (Wails) and local dev origins are always allowed; browsers cannot spoof Origin headers.
+			[]string{"http://wails.localhost", "https://wails.localhost", "wails://wails", "app://wails", "http://localhost:34115", "http://localhost:1420", "http://localhost:5173"},
+		),
 		UploadDir:          getEnv("UPLOAD_DIR", "./data/uploads"),
 		SeedDemoData:       getEnv("SEED_DEFAULT_SERVER", "true") == "true",
 		SeedAdminUsername:  os.Getenv("SEED_ADMIN_USERNAME"),
@@ -112,6 +116,21 @@ func splitCSV(s string) []string {
 	for _, p := range parts {
 		if trimmed := strings.TrimSpace(p); trimmed != "" {
 			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func mergeOrigins(groups ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, g := range groups {
+		for _, o := range g {
+			o = strings.TrimSpace(o)
+			if o != "" && !seen[o] {
+				seen[o] = true
+				out = append(out, o)
+			}
 		}
 	}
 	return out
