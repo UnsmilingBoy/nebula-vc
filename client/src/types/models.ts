@@ -1,0 +1,173 @@
+export interface User {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  bannerUrl: string;
+  bio: string;
+  pronouns: string;
+  customStatus: string;
+  accentColor: string;
+  isGuest: boolean;
+  guestExpiresAt?: string | null;
+  lastSeenAt: string;
+  createdAt: string;
+  isOnline?: boolean;
+}
+
+export interface SessionInfo {
+  isGuest: boolean;
+  expiresAt?: string | null;
+  limits: string[];
+}
+
+export interface AuthResponse {
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
+  user: User;
+  session: SessionInfo;
+}
+
+export interface Server {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  iconUrl: string;
+  isPublic: boolean;
+  inviteCode: string;
+  ownerId: string;
+  role?: string;
+  joined: boolean;
+  memberCount: number;
+  createdAt: string;
+}
+
+export interface Participant {
+  roomId?: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  accentColor: string;
+  isGuest: boolean;
+  micMuted: boolean;
+  deafened: boolean;
+  cameraOn: boolean;
+  speaking: boolean;
+  edgeOverhearing: boolean;
+  x: number;
+  y: number;
+  joinedAt: string;
+}
+
+export interface Room {
+  id: string;
+  serverId: string;
+  name: string;
+  topic: string;
+  kind: 'planet' | 'moon' | string;
+  parentId?: string | null;
+  position: number;
+  maxParticipants: number;
+  spatialX: number;
+  spatialY: number;
+  sizeTier: number;
+  createdAt: string;
+  participants: Participant[];
+  serverIsPublic: boolean;
+  liveKitRoom: string;
+}
+
+export interface Message {
+  id: string;
+  roomId?: string;
+  dmId?: string;
+  author: User;
+  body: string;
+  attachmentUrl?: string;
+  createdAt: string;
+  editedAt?: string;
+}
+
+export interface BotItem {
+  id: string;
+  roomId: string;
+  sourceType: 'youtube' | 'media';
+  sourceId: string;
+  title: string;
+  thumbnailUrl: string;
+  durationSeconds: number;
+  kind: 'audio' | 'video';
+  addedBy: string;
+  addedByName: string;
+  position: number;
+}
+
+export interface BotState {
+  roomId: string;
+  currentItem: BotItem | null;
+  isPlaying: boolean;
+  positionMs: number;
+  queue: BotItem[];
+  skipVotes: number;
+  skipNeeded: number;
+  updatedAt: number;
+}
+
+export interface SearchResultItem {
+  id: string;
+  title: string;
+  channel: string;
+  thumbnailUrl: string;
+  durationSeconds?: number;
+}
+
+export interface BotSearchResponse {
+  state: 'ok' | 'not_configured' | 'quota_exceeded' | 'unavailable';
+  items: SearchResultItem[];
+  message?: string;
+}
+
+export interface DMThread {
+  id: string;
+  isGroup: boolean;
+  title: string;
+  participants: User[];
+  updatedAt: string;
+  lastMessage?: Message;
+}
+
+export interface ServerMember {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  accentColor: string;
+  customStatus: string;
+  role: string;
+  joinedAt: string;
+}
+
+export interface VoiceTokenResponse {
+  token: string;
+  url: string;
+  room: string;
+  roomId?: string;
+  zoneId?: string;
+  parentPlanetId?: string;
+  zoneKind?: 'planet' | 'moon';
+  identity: string;
+}
+
+export interface PresencePatch {
+  roomId: string;
+  micMuted: boolean;
+  deafened: boolean;
+  cameraOn: boolean;
+  speaking: boolean;
+  edgeOverhearing: boolean;
+  x: number;
+  y: number;
+}

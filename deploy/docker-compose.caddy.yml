@@ -1,0 +1,45 @@
+# Production override: runs Caddy for automatic HTTPS and hides direct API/web host ports.
+# Usage:
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.caddy.yml up -d --build
+name: nebula
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?Set PUBLIC_DOMAIN in .env (e.g. nebula.example.com)}
+      RTC_DOMAIN: ${RTC_DOMAIN:?Set RTC_DOMAIN in .env (e.g. rtc.nebula.example.com)}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      server:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+    networks: [public]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Bind internal web/API ports to loopback only; public traffic goes through Caddy on 443.
+  # !override replaces (not merges) the base file's port list. Requires Docker Compose v2.24+.
+  server:
+    ports: !override
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+
+  web:
+    ports: !override
+      - "127.0.0.1:${WEB_PORT:-5173}:80"
+
+volumes:
+  caddydata:
+  caddyconfig:

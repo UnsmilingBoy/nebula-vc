@@ -1,0 +1,32 @@
+# Secrets & env
+.env
+*.pem
+*.key
+
+# Go
+server/nebula-api
+server/*.exe
+desktop/build/bin/
+desktop/build/windows/installer/
+.tools/
+
+# Frontend
+client/node_modules/
+client/dist/
+client/src/wailsjs/
+desktop/frontend/dist/*
+!desktop/frontend/dist/index.html
+
+# Bot
+bot/__pycache__/
+bot/.venv/
+
+# Data volumes
+data/
+uploads/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

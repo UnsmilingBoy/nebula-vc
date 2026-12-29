@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/cors"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+	"golang.org/x/crypto/bcrypt"
+
+	"nebula/server/internal/config"
+	"nebula/server/internal/modules/auth"
+	"nebula/server/internal/modules/bot"
+	"nebula/server/internal/modules/chat"
+	"nebula/server/internal/modules/dm"
+	"nebula/server/internal/modules/media"
+	"nebula/server/internal/modules/rooms"
+	"nebula/server/internal/modules/servers"
+	"nebula/server/internal/modules/users"
+	"nebula/server/internal/platform/apperror"
+	"nebula/server/internal/platform/middleware"
+	"nebula/server/internal/realtime"
+)
+
+type routerDeps struct {
+	cfg    config.Config
+	pool   *pgxpool.Pool
+	rdb    *redis.Client
+	logger *slog.Logger
+	ctx    context.Context
+}
+
+func buildRouter(d routerDeps) http.Handler {
+	ctx := d.ctx
+	cfg, pool, rdb, logger := d.cfg, d.pool, d.rdb, d.logger
+	serversSvc := servers.NewService(pool, rdb)
+	if cfg.SeedDemoData {
+		if err := serversSvc.SeedDefaults(ctx); err != nil {
+			logger.Warn("seed defaults failed", "error", err)
+		}
+	}
+	if cfg.SeedAdminUsername != "" && cfg.SeedAdminPassword != "" {
+		hash, _ := bcrypt.GenerateFromPassword([]byte(cfg.SeedAdminPassword), 12)
+		_, err := pool.Exec(ctx, `INSERT INTO users(username, display_name, password_hash) VALUES($1,$1,$2) ON CONFLICT (username) DO NOTHING`, cfg.SeedAdminUsername, string(hash))
+		if err != nil {
+			logger.Warn("seed admin failed", "error", err)
+		}
+	}
+
+	presence := realtime.NewPresenceStore(rdb)
+	roomsSvc := rooms.NewService(pool, rdb, presence, cfg)
+	chatSvc := chat.NewService(pool, nil) // bus attached below
+	dmSvc := dm.NewService(pool, chatSvc, cfg, nil)
+	botSvc := bot.NewService(pool, rdb, presence, nil, cfg.YouTubeAPIKey)
+
+	hub := realtime.NewHub(cfg.JWTSecret, cfg.CORSAllowedOrigins, presence, roomsSvc.CanAccess, dmSvc.CanAccess, logger)
+	bus := realtime.NewBus(rdb, hub, logger)
+	hub.SetBus(bus)
+	chatSvc.SetBus(bus)
+	dmSvc.SetBus(bus)
+	botSvc.SetBus(bus)
+	go bus.Run(d.ctx)
+
+	usersSvc := users.NewService(users.NewRepository(pool))
+	authSvc := auth.NewService(pool, cfg)
+
+	authH := auth.NewHandler(authSvc, cfg)
+	usersH := users.NewHandler(usersSvc)
+	serversH := servers.NewHandler(serversSvc)
+	roomsH := rooms.NewHandler(roomsSvc, pool)
+	chatH := chat.NewHandler(chatSvc, roomsSvc, rdb)
+	dmH := dm.NewHandler(dmSvc, chatSvc, pool)
+	botH := bot.NewHandler(botSvc, roomsSvc)
+	mediaH, err := media.NewHandler(cfg.UploadDir)
+	if err != nil {
+		logger.Error("create upload dir failed", "error", err)
+		os.Exit(1)
+	}
+
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	r.Use(middleware.SecurityHeaders)
+	r.Use(middleware.Recover(logger))
+	r.Use(middleware.Logger(logger))
+	r.Use(cors.Handler(cors.Options{
+		AllowedOrigins:   cfg.CORSAllowedOrigins,
+		AllowedMethods:   []string{"GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID"},
+		ExposedHeaders:   []string{"X-Request-ID"},
+		AllowCredentials: true,
+		MaxAge:           300,
+	}))
+
+	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
+		apperror.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "nebula-api"})
+	})
+	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		pgErr := pool.Ping(ctx)
+		rdErr := rdb.Ping(ctx).Err()
+		status := http.StatusOK
+		state := "ready"
+		if pgErr != nil || rdErr != nil {
+			status = http.StatusServiceUnavailable
+			state = "degraded"
+		}
+		apperror.WriteJSON(w, status, map[string]any{"status": state, "checks": map[string]bool{"postgres": pgErr == nil, "redis": rdErr == nil}})
+	})
+
+	r.Handle("/ws", hub)
+	r.Mount("/uploads", cacheStatic(cfg.UploadDir))
+
+	r.Route("/api/v1", func(r chi.Router) {
+		r.With(middleware.RateLimit(rdb, 30, time.Minute)).Post("/auth/guest", authH.Guest)
+		r.With(middleware.RateLimit(rdb, 20, time.Minute)).Post("/auth/register", authH.Register)
+		r.With(middleware.RateLimit(rdb, 20, time.Minute)).Post("/auth/login", authH.Login)
+		r.With(middleware.RateLimit(rdb, 40, time.Minute)).Post("/auth/refresh", authH.Refresh)
+		r.Post("/auth/logout", authH.Logout)
+
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Auth(cfg.JWTSecret))
+			r.Use(chimiddleware.Timeout(30 * time.Second))
+
+			r.Get("/me", usersH.Me)
+			r.Patch("/me", usersH.UpdateMe)
+			r.Get("/users/search", usersH.Search)
+			r.Get("/users/{id}", usersH.GetUser)
+
+			r.Get("/servers", serversH.List)
+			r.Get("/servers/discover", serversH.Discover)
+			r.Get("/servers/resolve", serversH.Resolve)
+			r.With(middleware.RequireRegistered).Post("/servers", serversH.Create)
+			r.Get("/servers/{id}", serversH.Get)
+			r.Post("/servers/{id}/join", serversH.Join)
+			r.Post("/servers/{id}/visit", serversH.Visit)
+			r.Post("/servers/{id}/leave", serversH.Leave)
+			r.Get("/servers/{id}/members", serversH.Members)
+			r.Get("/servers/{id}/rooms", roomsH.ListByServer)
+			r.Post("/servers/{id}/rooms", roomsH.CreateForServer)
+
+			r.Get("/rooms/{id}", roomsH.Get)
+			r.Post("/rooms/{id}/token", roomsH.Token)
+			r.Get("/rooms/{id}/messages", chatH.ListRoomMessages)
+			r.Post("/rooms/{id}/messages", chatH.PostRoomMessage)
+
+			r.Get("/rooms/{id}/bot", botH.State)
+			r.Post("/rooms/{id}/bot/items", botH.Add)
+			r.Post("/rooms/{id}/bot/control", botH.Control)
+			r.Post("/rooms/{id}/bot/vote-skip", botH.VoteSkip)
+			r.Get("/youtube/search", botH.YouTubeSearch)
+
+			r.With(middleware.RequireRegistered).Post("/uploads/avatar", mediaH.UploadAvatar)
+
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.RequireRegistered)
+				r.Get("/dm", dmH.List)
+				r.Post("/dm", dmH.Open)
+				r.Get("/dm/{id}/messages", dmH.Messages)
+				r.Post("/dm/{id}/messages", dmH.PostMessage)
+				r.Post("/dm/{id}/call-token", dmH.CallToken)
+			})
+		})
+	})
+
+	return r
+}
+
+func cacheStatic(dir string) http.Handler {
+	return http.StripPrefix("/uploads/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "..") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
+		http.ServeFile(w, r, dir+"/"+strings.TrimPrefix(r.URL.Path, "/"))
+	}))
+}

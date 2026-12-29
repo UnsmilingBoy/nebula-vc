@@ -1,0 +1,21 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "nebula-desktop",
+  "outputfilename": "Nebula",
+  "version": "0.1.0",
+  "assetdir": "frontend/dist",
+  "wailsjsdir": "../client/src",
+  "frontend:install": "npm --prefix ../client install",
+  "frontend:build": "npm --prefix ../client run build:wails",
+  "frontend:dev:watcher": "npm --prefix ../client run dev",
+  "frontend:dev:serverUrl": "auto",
+  "info": {
+    "companyName": "Nebula",
+    "productName": "Nebula",
+    "productVersion": "0.1.0",
+    "comments": "Spatial voice-first communication platform"
+  },
+  "author": {
+    "name": "Nebula"
+  }
+}

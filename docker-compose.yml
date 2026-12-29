@@ -1,0 +1,160 @@
+name: nebula
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    logging: *default-logging
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nebula}
+      POSTGRES_USER: ${POSTGRES_USER:-nebula}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [internal]
+    # Not published to host: data layer stays private inside Docker.
+
+  redis:
+    logging: *default-logging
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$${REDIS_PASSWORD}\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" --no-auth-warning ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [internal]
+
+  livekit:
+    logging: *default-logging
+    image: livekit/livekit-server:v1.14.1
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET}"
+      LIVEKIT_REDIS_ADDRESS: redis:6379
+      LIVEKIT_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      LIVEKIT_RTC_NODE_IP: ${LIVEKIT_NODE_IP:-127.0.0.1}
+      LIVEKIT_TURN_DOMAIN: ${TURN_DOMAIN:-localhost}
+      LIVEKIT_TURN_CERT_FILE: ${TURN_CERT_FILE:-}
+      LIVEKIT_TURN_KEY_FILE: ${TURN_KEY_FILE:-}
+    volumes:
+      - ./deploy/livekit/livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+      - "3478:3478/udp"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks: [internal, public]
+
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    image: nebula/api:latest
+    restart: unless-stopped
+    environment:
+      NEBULA_ENV: ${NEBULA_ENV:-production}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      API_PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-nebula}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-nebula}?sslmode=disable
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-15m}
+      REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-720h}
+      GUEST_SESSION_TTL: ${GUEST_SESSION_TTL:-2h}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}
+      LIVEKIT_INTERNAL_URL: ws://livekit:7880
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:1420,http://wails.localhost,http://localhost:34115,wails://wails,app://wails}
+      UPLOAD_DIR: /data/uploads
+      SEED_DEFAULT_SERVER: ${SEED_DEFAULT_SERVER:-true}
+      SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+    volumes:
+      - uploads:/data/uploads
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/ready"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 20s
+    networks: [internal, public]
+
+  bot:
+    build:
+      context: ./bot
+      dockerfile: Dockerfile
+    image: nebula/bot:latest
+    restart: unless-stopped
+    environment:
+      LIVEKIT_URL: ws://livekit:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      DATABASE_URL: postgres://${POSTGRES_USER:-nebula}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-nebula}?sslmode=disable
+      BOT_DISPLAY_NAME: ${BOT_DISPLAY_NAME:-Nebula Bot}
+    depends_on:
+      server:
+        condition: service_healthy
+    networks: [internal]
+
+  web:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+      args:
+        # Empty means same-origin /api requests proxied by Nginx (works for web/mobile).
+        VITE_API_URL: ""
+    image: nebula/web:latest
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-5173}:80"
+    depends_on:
+      server:
+        condition: service_healthy
+    networks: [public]
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:
+
+networks:
+  internal:
+    internal: true
+  public:
+    driver: bridge

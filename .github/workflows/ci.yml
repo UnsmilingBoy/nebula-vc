@@ -1,0 +1,80 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache-dependency-path: server/go.sum
+      - name: Build and unit tests
+        working-directory: server
+        run: |
+          go build ./...
+          go test ./...
+      - name: Full-stack integration test (embedded Postgres + miniredis)
+        working-directory: server
+        env:
+          NEBULA_INTEGRATION: '1'
+        run: go test ./cmd/api -run TestFullStackIntegration -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate and build container images
+        env:
+          POSTGRES_PASSWORD: ci-postgres-password
+          REDIS_PASSWORD: ci-redis-password
+          JWT_SECRET: ci-jwt-secret-0123456789abcdefghijklmnopqrstuvwxyz
+          LIVEKIT_API_KEY: ci_livekit_key
+          LIVEKIT_API_SECRET: ci-livekit-secret-0123456789abcdef
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          docker compose build server bot web
+
+  desktop-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install MinGW and Wails CLI
+        run: |
+          choco install mingw --no-progress
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.6
+      - name: Build Wails desktop executable
+        run: |
+          cd client
+          npm ci --no-audit --no-fund
+          npm run build:wails
+          cd ../desktop
+          $env:Path = "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin;$env:USERPROFILE\go\bin;$env:Path"
+          wails build -s -tags native_webview2loader

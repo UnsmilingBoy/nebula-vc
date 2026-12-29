@@ -1,0 +1,21 @@
+# Production reverse proxy for Nebula with automatic Let's Encrypt certificates.
+# Domain values are read from environment variables set via .env (PUBLIC_DOMAIN, RTC_DOMAIN).
+
+{$PUBLIC_DOMAIN} {
+    encode zstd gzip
+
+    # API, uploads, health checks, and app WebSocket go to the Go control plane.
+    @backend path /api/* /uploads/* /ws /health /ready
+    reverse_proxy @backend server:8080
+
+    # Everything else is the static React client served by the `web` Nginx container.
+    reverse_proxy web:80
+}
+
+{$RTC_DOMAIN} {
+    # LiveKit signaling WebSocket + HTTP API (Caddy handles WebSocket upgrade and TLS).
+    reverse_proxy livekit:7880 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+    }
+}
