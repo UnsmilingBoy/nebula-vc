@@ -2,22 +2,25 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
+	"sync/atomic"
 
+	"fyne.io/systray"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-type App struct {
-	ctx context.Context
-}
+//go:embed build/trayicon.ico
+var trayIconData []byte
 
-type settings struct {
-	ServerURL string `json:"serverUrl"`
+const defaultServerURL = "https://nebula.sepanta.space"
+
+type App struct {
+	ctx      context.Context
+	quitting atomic.Bool
 }
 
 type session struct {
@@ -26,7 +29,59 @@ type session struct {
 
 func NewApp() *App { return &App{} }
 
-func (a *App) startup(ctx context.Context) { a.ctx = ctx }
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	go a.runTray()
+}
+
+// onBeforeClose hides the window to the system tray instead of exiting.
+// Voice connections, WebSockets and timers keep running in the background.
+func (a *App) onBeforeClose(ctx context.Context) bool {
+	if a.quitting.Load() {
+		return false
+	}
+	runtime.WindowHide(ctx)
+	return true
+}
+
+func (a *App) onShutdown(ctx context.Context) {
+	systray.Quit()
+}
+
+func (a *App) runTray() {
+	systray.Run(func() {
+		systray.SetIcon(trayIconData)
+		systray.SetTitle("Nebula")
+		systray.SetTooltip("Nebula (running in background)")
+		mOpen := systray.AddMenuItem("Open Nebula", "Show the Nebula window")
+		systray.AddSeparator()
+		mQuit := systray.AddMenuItem("Quit Nebula", "Exit Nebula completely")
+		go func() {
+			for {
+				select {
+				case <-mOpen.ClickedCh:
+					if a.ctx != nil {
+						runtime.WindowShow(a.ctx)
+						runtime.WindowUnminimise(a.ctx)
+					}
+				case <-mQuit.ClickedCh:
+					a.quitApp()
+					return
+				}
+			}
+		}()
+	}, func() {})
+}
+
+func (a *App) quitApp() {
+	if a.quitting.Swap(true) {
+		return
+	}
+	systray.Quit()
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
 
 func configDir() (string, error) {
 	base, err := os.UserConfigDir()
@@ -40,39 +95,13 @@ func configDir() (string, error) {
 	return dir, nil
 }
 
-// GetServerURL resolves the active control-plane URL (native bridge for Wails).
+// GetServerURL returns the fixed Nebula server address.
 func (a *App) GetServerURL() string {
-	if v := strings.TrimSpace(os.Getenv("NEBULA_SERVER_URL")); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	dir, err := configDir()
-	if err != nil {
-		return "http://localhost:8080"
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		return "http://localhost:8080"
-	}
-	var s settings
-	if json.Unmarshal(b, &s) != nil || s.ServerURL == "" {
-		return "http://localhost:8080"
-	}
-	return s.ServerURL
+	return defaultServerURL
 }
 
 func (a *App) SetServerURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "Invalid server URL. Use http:// or https://."
-	}
-	dir, err := configDir()
-	if err != nil {
-		return err.Error()
-	}
-	b, _ := json.MarshalIndent(settings{ServerURL: strings.TrimRight(u.String(), "/")}, "", "  ")
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), b, 0o600); err != nil {
-		return err.Error()
-	}
+	// Server address is fixed in the client build; kept for bridge compatibility.
 	return ""
 }
 
@@ -127,8 +156,9 @@ func (a *App) ToggleMaximizeWindow() {
 	}
 }
 
+// CloseWindow also hides to tray (never quits directly from the close button).
 func (a *App) CloseWindow() {
 	if a.ctx != nil {
-		runtime.Quit(a.ctx)
+		runtime.WindowHide(a.ctx)
 	}
 }

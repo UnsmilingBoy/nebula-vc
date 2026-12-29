@@ -227,7 +227,7 @@ func (s *Service) SeedDefaults(ctx context.Context) error {
 	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte(randomCode(32)), 10)
 	ownerID := ""
-	err := s.pool.QueryRow(ctx, `INSERT INTO users(username, display_name, password_hash, accent_color, bio) VALUES('nebula_system','Nebula',$1,'#B6F23A','Official Nebula system account') ON CONFLICT (username) DO UPDATE SET display_name=EXCLUDED.display_name RETURNING id`, string(hash)).Scan(&ownerID)
+	err := s.pool.QueryRow(ctx, `INSERT INTO users(username, display_name, password_hash, accent_color, bio) VALUES('nebula_system','Nebula',$1,'#3A9A6C','Official Nebula system account') ON CONFLICT (username) DO UPDATE SET display_name=EXCLUDED.display_name RETURNING id`, string(hash)).Scan(&ownerID)
 	if err != nil {
 		return err
 	}
@@ -280,16 +280,5 @@ func (s *Service) SeedDefaults(ctx context.Context) error {
 		}
 	}
 	// Seed a verified-embeddable starter track into Jupiter's music bot (embeddings verified).
-	_, _ = s.pool.Exec(ctx, `
-		WITH r AS (SELECT id FROM rooms WHERE server_id=$1 AND name='Jupiter' AND parent_id IS NULL),
-		ins AS (
-			INSERT INTO bot_items(room_id, source_type, source_id, title, thumbnail_url, kind, added_by, added_by_name, position)
-			SELECT id, 'youtube', '60ItHLz5WEA', 'Alan Walker - Faded', 'https://i.ytimg.com/vi/60ItHLz5WEA/hqdefault.jpg', 'video', $2, 'Nebula', 1 FROM r
-			WHERE NOT EXISTS (SELECT 1 FROM bot_items b WHERE b.room_id = r.id)
-			RETURNING id, room_id
-		)
-		INSERT INTO room_bot_state(room_id, current_item_id, is_playing, position_ms, started_at)
-		SELECT room_id, id, TRUE, 0, NOW() FROM ins
-		ON CONFLICT (room_id) DO NOTHING`, serverID, ownerID)
 	return nil
 }

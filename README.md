@@ -237,3 +237,35 @@ Recommended next steps for a large public deployment:
    Built-in TURN listens on `3478/udp` and allocates relay ports `30000-30100/udp` (published in `docker-compose.yml`). Open both in your VPS firewall and cloud security group.
 4. **WebView2 runtime errors on Windows (window never renders).**
    If WebView2 on a Windows PC is broken, run `nebula-desktop-amd64-installer.exe` — it downloads and installs Microsoft's official WebView2 Evergreen Runtime automatically. Rebuild it with `wails build -nsis -webview2 download` from `desktop/` (requires NSIS).
+
+
+## Low-RAM deployment (1 core / 1 GB VPS)
+
+For a 1-core / 1 GB RAM server (especially one also running TeamSpeak or a VPN), **never build on the VPS** and do not run the Python stream bot or a 100-port TURN relay range (100 published UDP ports would spawn ~100 docker-proxy processes).
+
+1. Build on your Windows PC (in Git Bash from the repo root):
+   ```bash
+   bash scripts/build-lowram-bundle.sh
+   ```
+   This cross-compiles the Go API binary for Linux, builds `client/dist` locally, and writes **`release/nebula-lowram-bundle.tar.gz`** (~5 MB).
+
+2. Upload and run on the VPS:
+   ```bash
+   scp release/nebula-lowram-bundle.tar.gz root@YOUR_SERVER_IP:/root/
+   ssh root@YOUR_SERVER_IP
+   cd /root
+   # If the old stack is running, stop it first WITHOUT deleting volumes (do NOT pass -v):
+   # (cd ~/nebula-vc/nebula-vc && docker compose -f docker-compose.yml -f deploy/docker-compose.caddy.yml down)
+   tar -xzf nebula-lowram-bundle.tar.gz
+   cd nebula-lowram
+   cp .env.example .env && chmod 600 .env
+   nano .env
+   ./start.sh
+   ```
+   `./start.sh` creates a **2 GB swapfile** automatically if no swap exists, pulls the 5 service images (`postgres:17-alpine`, `redis:7.4-alpine`, `livekit/livekit-server:v1.14.1`, `alpine:3.21` with the mounted binary, `caddy:2.8-alpine`), and runs `docker compose up -d`. **No `build` sections exist at all — zero Go, npm/Vite, or Python builds run on the server.** Caddy serves the prebuilt `web-dist` files directly, so there is no Nginx `web` container either.
+
+3. Firewall ports needed for the low-RAM stack: `80/tcp`, `443/tcp`, `7881/tcp`, `7882/udp`.
+
+Also note:
+- The regular `docker-compose.yml` `web` service no longer has a `build:` section either — it mounts prebuilt `./client/dist` into `nginx:1.27-alpine`. In Caddy mode (`deploy/docker-compose.caddy.yml`), `web` is disabled (`replicas: 0`) and Caddy serves `./client/dist` directly from `/srv/web`.
+- TURN in the standard stack now uses a 50-port relay range (`30000-30049/udp`). For larger TURN deployments on Linux, set `"userland-proxy": false` in `/etc/docker/daemon.json` and restart Docker to avoid per-port proxy processes.

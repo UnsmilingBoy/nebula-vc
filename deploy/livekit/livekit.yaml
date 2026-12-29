@@ -17,7 +17,7 @@ turn:
   enabled: true
   udp_port: 3478
   relay_range_start: 30000
-  relay_range_end: 30100
+  relay_range_end: 30049
   external_tls: false
 logging:
   level: info

@@ -152,6 +152,7 @@ func buildRouter(d routerDeps) http.Handler {
 			r.Post("/rooms/{id}/messages", chatH.PostRoomMessage)
 
 			r.Get("/rooms/{id}/bot", botH.State)
+			r.Get("/rooms/{id}/bot/audio-url", botH.AudioURL)
 			r.Post("/rooms/{id}/bot/items", botH.Add)
 			r.Post("/rooms/{id}/bot/control", botH.Control)
 			r.Post("/rooms/{id}/bot/vote-skip", botH.VoteSkip)

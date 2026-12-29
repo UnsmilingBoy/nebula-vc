@@ -4,6 +4,9 @@ export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
+      borderColor: {
+        DEFAULT: 'var(--border)',
+      },
       colors: {
         bg: 'var(--bg)',
         surface: 'var(--surface)',
@@ -30,7 +33,7 @@ export default {
         panel: '20px',
       },
       boxShadow: {
-        glow: '0 0 0 1px rgba(182,242,58,.35), 0 0 40px rgba(182,242,58,.18)',
+        glow: '0 0 0 1px rgba(58,154,108,.32), 0 0 32px rgba(58,154,108,.14)',
         float: '0 20px 60px rgba(0,0,0,.55)',
       },
       transitionDuration: {

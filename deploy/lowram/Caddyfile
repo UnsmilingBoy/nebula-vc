@@ -1,0 +1,26 @@
+# Production reverse proxy for Nebula with automatic Let's Encrypt certificates.
+# Domain values are read from environment variables set via .env (PUBLIC_DOMAIN, RTC_DOMAIN).
+# Serves prebuilt frontend files from /srv/web directly (no web build or Nginx container needed).
+
+{$PUBLIC_DOMAIN} {
+    encode zstd gzip
+
+    @backend path /api/* /uploads/* /ws /health /ready
+    handle @backend {
+        reverse_proxy server:8080
+    }
+
+    handle {
+        root * /srv/web
+        try_files {path} /index.html
+        file_server
+    }
+}
+
+{$RTC_DOMAIN} {
+    # LiveKit signaling WebSocket + HTTP API (Caddy handles WebSocket upgrade and TLS).
+    reverse_proxy host.docker.internal:7880 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+    }
+}

@@ -21,7 +21,7 @@ import (
 )
 
 var usernameRe = regexp.MustCompile(`^[A-Za-z0-9_]{3,32}$`)
-var accentPalette = []string{"#B6F23A", "#7DD3FC", "#C4B5FD", "#FDA4AF", "#FCD34D", "#6EE7B7", "#F9A8D4"}
+var accentPalette = []string{"#3A9A6C", "#7DD3FC", "#C4B5FD", "#FDA4AF", "#FCD34D", "#6EE7B7", "#F9A8D4"}
 
 type AuthResponse struct {
 	AccessToken  string            `json:"accessToken"`

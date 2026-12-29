@@ -1,0 +1,176 @@
+name: nebula
+
+# Standalone LOW-RAM stack (1 core CPU / 1 GB RAM VPS) — ZERO builds on the server.
+# LiveKit runs on host networking to avoid broken Docker bridge UDP NAT on restricted VPS kernels.
+# Music audio is resolved on demand by mounted yt-dlp and played audio-only by clients.
+
+x-logging: &low-logging
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "2"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    logging: *low-logging
+    mem_limit: 220m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nebula}
+      POSTGRES_USER: ${POSTGRES_USER:-nebula}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=48MB
+      - -c
+      - max_connections=25
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - effective_cache_size=160MB
+      - -c
+      - max_wal_size=128MB
+      - -c
+      - min_wal_size=64MB
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks: [internal]
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    logging: *low-logging
+    mem_limit: 72m
+    command: ["sh", "-c", "exec redis-server --save \"\" --appendonly no --maxmemory 48mb --maxmemory-policy allkeys-lru --requirepass \"$${REDIS_PASSWORD}\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    ports:
+      # Loopback-only so host-networked LiveKit can reach Redis without exposing it externally.
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" --no-auth-warning ping | grep PONG"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks: [internal, public]
+
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    restart: unless-stopped
+    logging: *low-logging
+    mem_limit: 260m
+    network_mode: host
+    command: ["--config", "/etc/livekit.yaml", "--node-ip", "${LIVEKIT_NODE_IP:?Set LIVEKIT_NODE_IP to server public IPv4 in .env}"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET}"
+      LIVEKIT_REDIS_ADDRESS: 127.0.0.1:6379
+      LIVEKIT_REDIS_PASSWORD: ${REDIS_PASSWORD}
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  server:
+    image: debian:12-slim
+    restart: unless-stopped
+    logging: *low-logging
+    mem_limit: 190m
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    command: ["/usr/local/bin/nebula-api"]
+    environment:
+      NEBULA_ENV: production
+      PUBLIC_URL: ${PUBLIC_URL}
+      API_PORT: 8080
+      GOMEMLIMIT: 96MiB
+      DB_MAX_CONNS: 8
+      DATABASE_URL: postgres://${POSTGRES_USER:-nebula}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-nebula}?sslmode=disable
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      ACCESS_TOKEN_TTL: 15m
+      REFRESH_TOKEN_TTL: 720h
+      GUEST_SESSION_TTL: 2h
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL}
+      LIVEKIT_INTERNAL_URL: ws://host.docker.internal:7880
+      YT_DLP_PATH: /usr/local/bin/yt-dlp
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+      SSL_CERT_DIR: /etc/ssl/certs
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      SEED_DEFAULT_SERVER: ${SEED_DEFAULT_SERVER:-true}
+      SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      UPLOAD_DIR: /data/uploads
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./server-bin/nebula-api:/usr/local/bin/nebula-api:ro
+      - ./server-bin/yt-dlp:/usr/local/bin/yt-dlp:ro
+      - ./server-bin/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
+      - uploads:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/nebula-api", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks: [internal, public]
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    logging: *low-logging
+    mem_limit: 112m
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?Set PUBLIC_DOMAIN in .env}
+      RTC_DOMAIN: ${RTC_DOMAIN:?Set RTC_DOMAIN in .env}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web-dist:/srv/web:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      server:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+    networks: [public]
+
+volumes:
+  pgdata:
+  uploads:
+  caddydata:
+  caddyconfig:
+
+networks:
+  internal:
+    internal: true
+  public:
+    driver: bridge

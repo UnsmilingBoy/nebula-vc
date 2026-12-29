@@ -26,6 +26,7 @@ export function isWails(): boolean {
 }
 
 const API_ORIGIN_STORAGE = 'nebula.apiOrigin';
+export const DEFAULT_SERVER_ORIGIN = 'https://nebula.sepanta.space';
 
 export function resolveApiOrigin(): string {
   const saved = localStorage.getItem(API_ORIGIN_STORAGE);
@@ -251,6 +252,13 @@ export class HttpNebulaClient implements NebulaClient {
   }
   botControl(roomId: string, action: 'play' | 'pause' | 'seek' | 'next' | 'remove' | 'clear' | 'play_item', opts?: { positionMs?: number; itemId?: string }) {
     return this.raw<BotState>(`/rooms/${roomId}/bot/control`, { method: 'POST', body: JSON.stringify({ action, ...opts }) });
+  }
+  getBotAudioUrl(roomId: string, itemId?: string, refresh?: boolean) {
+    const qs = new URLSearchParams();
+    if (itemId) qs.set('itemId', itemId);
+    if (refresh) qs.set('refresh', '1');
+    const q = qs.toString();
+    return this.raw<{ url: string; sourceType: string; durationSeconds?: number }>(`/rooms/${roomId}/bot/audio-url${q ? `?${q}` : ''}`);
   }
   voteSkip(roomId: string) {
     return this.raw<BotState>(`/rooms/${roomId}/bot/vote-skip`, { method: 'POST', body: '{}' });

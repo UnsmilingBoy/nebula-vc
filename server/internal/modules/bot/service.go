@@ -6,9 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -55,10 +60,11 @@ type Service struct {
 	bus      *realtime.Bus
 	http     *http.Client
 	ytAPIKey string
+	ytSem    chan struct{}
 }
 
 func NewService(pool *pgxpool.Pool, rdb *redis.Client, presence *realtime.PresenceStore, bus *realtime.Bus, ytAPIKey string) *Service {
-	return &Service{pool: pool, rdb: rdb, presence: presence, bus: bus, ytAPIKey: ytAPIKey, http: &http.Client{Timeout: 5 * time.Second}}
+	return &Service{pool: pool, rdb: rdb, presence: presence, bus: bus, ytAPIKey: ytAPIKey, ytSem: make(chan struct{}, 2), http: newIPv4HTTPClient(12 * time.Second)}
 }
 
 func (s *Service) SetBus(bus *realtime.Bus) { s.bus = bus }
@@ -453,30 +459,67 @@ func (s *Service) SearchYouTube(ctx context.Context, userID, query string, music
 	cacheKey := "nebula:ytcache:" + hex.EncodeToString(sum[:])
 	if cached, err := s.rdb.Get(ctx, cacheKey).Bytes(); err == nil {
 		var out SearchResponse
-		if json.Unmarshal(cached, &out) == nil {
+		if json.Unmarshal(cached, &out) == nil && out.State == "ok" {
 			return out, nil
 		}
 	}
-	if s.ytAPIKey == "" {
-		return SearchResponse{State: "not_configured", Items: []SearchResultItem{}, Message: "YouTube search is off on this server. Paste a link below."}, nil
-	}
-	// Rate limit uncached searches (YouTube search costs 100 quota units per call).
 	rlKey := "rl:ytsearch:" + userID
 	n, _ := s.rdb.Incr(ctx, rlKey).Result()
 	if n == 1 {
 		s.rdb.Expire(ctx, rlKey, time.Hour)
 	}
-	if n > 25 {
+	if n > 40 {
 		return SearchResponse{}, apperror.ErrRateLimited()
 	}
+
+	var out SearchResponse
+	var apiErr error
+	if s.ytAPIKey != "" {
+		out, apiErr = s.searchGoogleAPI(ctx, query, musicOnly)
+		if apiErr == nil && out.State == "ok" && len(out.Items) > 0 {
+			if b, err := json.Marshal(out); err == nil {
+				_ = s.rdb.Set(ctx, cacheKey, b, time.Hour).Err()
+			}
+			return out, nil
+		}
+		if apiErr == nil && out.State == "ok" {
+			// Zero Google results -> return empty result directly.
+			return out, nil
+		}
+		if apiErr != nil {
+			slog.Warn("google api search failed, trying yt-dlp fallback", "error", apiErr)
+		} else {
+			slog.Warn("google api search non-ok state, trying yt-dlp fallback", "state", out.State)
+		}
+	}
+
+	// Fallback / keyless path via yt-dlp search (no quota, no API key required).
+	dlpOut, dlpErr := s.ytDlpSearch(ctx, query)
+	if dlpErr == nil && len(dlpOut.Items) > 0 {
+		if b, err := json.Marshal(dlpOut); err == nil {
+			_ = s.rdb.Set(ctx, cacheKey, b, 30*time.Minute).Err()
+		}
+		return dlpOut, nil
+	}
+
+	if s.ytAPIKey == "" && dlpErr != nil {
+		return SearchResponse{State: "not_configured", Items: []SearchResultItem{}, Message: "Search is unavailable right now. Paste a YouTube link below."}, nil
+	}
+	return SearchResponse{State: "unavailable", Items: []SearchResultItem{}, Message: "Search failed right now. Paste a YouTube link below."}, nil
+}
+
+func (s *Service) searchGoogleAPI(ctx context.Context, query string, musicOnly bool) (SearchResponse, error) {
 	u := "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=12&q=" + url.QueryEscape(query) + "&key=" + url.QueryEscape(s.ytAPIKey)
 	if musicOnly {
-		// YouTube Music category (10) surfaces songs, albums, mixes, and official tracks.
 		u += "&videoCategoryId=10"
 	}
-	resp, err := s.http.Get(u)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return SearchResponse{State: "unavailable", Items: []SearchResultItem{}, Message: "Could not reach YouTube. Try pasting a link."}, nil
+		return SearchResponse{}, err
+	}
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return SearchResponse{State: "unavailable"}, err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
@@ -489,16 +532,16 @@ func (s *Service) SearchYouTube(ctx context.Context, userID, query string, music
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(body, &apiErr)
-		if len(apiErr.Error.Errors) > 0 {
-			r := apiErr.Error.Errors[0].Reason
-			if strings.Contains(strings.ToLower(r), "quota") || strings.Contains(strings.ToLower(r), "dailylimit") {
-				return SearchResponse{State: "quota_exceeded", Items: []SearchResultItem{}, Message: "Daily YouTube search quota reached. You can still paste any link."}, nil
+		for _, e := range apiErr.Error.Errors {
+			r := strings.ToLower(e.Reason)
+			if strings.Contains(r, "quota") || strings.Contains(r, "dailylimit") {
+				return SearchResponse{State: "quota_exceeded"}, apperror.New(403, "QUOTA", "quota exceeded")
 			}
 		}
-		return SearchResponse{State: "unavailable", Items: []SearchResultItem{}, Message: "YouTube search was rejected by the provider."}, nil
+		return SearchResponse{State: "unavailable"}, apperror.New(502, "API_REJECTED", "YouTube Data API rejected the request (HTTP 403).")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return SearchResponse{State: "unavailable", Items: []SearchResultItem{}, Message: "YouTube search is temporarily unavailable."}, nil
+		return SearchResponse{State: "unavailable"}, fmt.Errorf("google API HTTP %d", resp.StatusCode)
 	}
 	var parsed struct {
 		Items []struct {
@@ -517,7 +560,7 @@ func (s *Service) SearchYouTube(ctx context.Context, userID, query string, music
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return SearchResponse{State: "unavailable", Items: []SearchResultItem{}}, nil
+		return SearchResponse{State: "unavailable"}, err
 	}
 	out := SearchResponse{State: "ok", Items: []SearchResultItem{}}
 	ids := []string{}
@@ -530,10 +573,9 @@ func (s *Service) SearchYouTube(ctx context.Context, userID, query string, music
 		ids = append(ids, it.ID.VideoID)
 		out.Items = append(out.Items, SearchResultItem{ID: it.ID.VideoID, Title: it.Snippet.Title, Channel: it.Snippet.ChannelTitle, ThumbnailURL: it.Snippet.Thumbnails.Medium.URL})
 	}
-	// YouTube search costs 100 quota units; videos.list contentDetails costs just 1 unit for all 12 IDs.
 	if len(ids) > 0 {
 		vu := "https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=" + strings.Join(ids, ",") + "&key=" + url.QueryEscape(s.ytAPIKey)
-		if vresp, verr := s.http.Get(vu); verr == nil {
+		if vresp, verr := s.http.Do(mustGetReq(ctx, vu)); verr == nil {
 			defer vresp.Body.Close()
 			if vresp.StatusCode == http.StatusOK {
 				var vparsed struct {
@@ -554,12 +596,187 @@ func (s *Service) SearchYouTube(ctx context.Context, userID, query string, music
 			}
 		}
 	}
-	if b, err := json.Marshal(out); err == nil {
-		ttl := time.Hour
-		if len(out.Items) == 0 {
-			ttl = 5 * time.Minute
+	return out, nil
+}
+
+func mustGetReq(ctx context.Context, u string) *http.Request {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	return req
+}
+
+type AudioURLResponse struct {
+	URL             string `json:"url"`
+	SourceType      string `json:"sourceType"` // direct | youtube-audio
+	DurationSeconds int    `json:"durationSeconds,omitempty"`
+}
+
+// GetAudioURL resolves an audio-only stream URL for the room's current track.
+// YouTube audio uses yt-dlp bestaudio (audio-only stream, zero video bytes) cached in Redis for 2h.
+// The client plays the URL directly from the CDN via <audio>, so audio traffic does not flow through the VPS.
+func (s *Service) GetAudioURL(ctx context.Context, roomID string, itemID string, force bool) (AudioURLResponse, error) {
+	st, err := s.GetState(ctx, roomID)
+	if err != nil {
+		return AudioURLResponse{}, err
+	}
+	item := st.CurrentItem
+	if itemID != "" && (item == nil || item.ID != itemID) {
+		// Fallback to a specific queued item if still queued; otherwise current.
+		found := false
+		for _, q := range st.Queue {
+			if q.ID == itemID {
+				copyQ := q
+				item = &copyQ
+				found = true
+				break
+			}
 		}
-		s.rdb.Set(ctx, cacheKey, b, ttl)
+		if !found && (item == nil) {
+			return AudioURLResponse{}, apperror.New(404, "NOT_PLAYING", "Nothing is playing in this room.")
+		}
+	}
+	if item == nil {
+		return AudioURLResponse{}, apperror.New(404, "NOT_PLAYING", "Nothing is playing in this room.")
+	}
+	if item.SourceType != "youtube" {
+		return AudioURLResponse{URL: item.SourceID, SourceType: "direct", DurationSeconds: item.DurationSeconds}, nil
+	}
+	videoID := strings.TrimSpace(item.SourceID)
+	if !regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`).MatchString(videoID) {
+		return AudioURLResponse{}, apperror.New(400, "BAD_VIDEO_ID", "Invalid YouTube video ID.")
+	}
+	cacheKey := "nebula:ytaudio:" + videoID
+	if !force && s.rdb != nil {
+		if cached, err := s.rdb.Get(ctx, cacheKey).Result(); err == nil && cached != "" {
+			return AudioURLResponse{URL: cached, SourceType: "youtube-audio", DurationSeconds: item.DurationSeconds}, nil
+		}
+	}
+
+	resolve := func(extraArgs ...string) (string, error) {
+		args := []string{"-f", "bestaudio[ext=webm]/bestaudio/best", "--no-playlist", "-g"}
+		args = append(args, extraArgs...)
+		args = append(args, "https://www.youtube.com/watch?v="+videoID)
+		out, runErr := s.runYTDLP(ctx, 30*time.Second, args...)
+		if runErr != nil {
+			return "", runErr
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "https://") || strings.HasPrefix(line, "http://") {
+				return line, nil
+			}
+		}
+		return "", fmt.Errorf("no stream URL returned")
+	}
+
+	audioURL, resolveErr := resolve()
+	if resolveErr != nil {
+		slog.Warn("yt-dlp default audio resolve failed, retrying with alternate clients", "video", videoID, "error", resolveErr)
+		audioURL, resolveErr = resolve("--extractor-args", "youtube:player_client=android,mweb")
+	}
+	if resolveErr != nil {
+		slog.Error("yt-dlp audio resolve failed", "video", videoID, "error", resolveErr)
+		return AudioURLResponse{}, apperror.Wrap(resolveErr, 502, "AUDIO_RESOLVE_FAILED", "Could not load audio for this YouTube track right now. Try another track or a direct mp3 link.")
+	}
+	if s.rdb != nil {
+		_ = s.rdb.Set(ctx, cacheKey, audioURL, 2*time.Hour).Err()
+	}
+	return AudioURLResponse{URL: audioURL, SourceType: "youtube-audio", DurationSeconds: item.DurationSeconds}, nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// newIPv4HTTPClient forces IPv4 dialing so broken IPv6 routes on VPS hosts never blackhole HTTPS calls.
+func newIPv4HTTPClient(timeout time.Duration) *http.Client {
+	d := &net.Dialer{Timeout: 8 * time.Second}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return d.DialContext(ctx, "tcp4", addr)
+		},
+		TLSHandshakeTimeout: 8 * time.Second,
+		MaxIdleConns:        10,
+	}
+	return &http.Client{Timeout: timeout, Transport: tr}
+}
+
+func caBundleArgs() []string {
+	p := strings.TrimSpace(os.Getenv("SSL_CERT_FILE"))
+	if p == "" {
+		p = "/etc/ssl/certs/ca-certificates.crt"
+	}
+	if _, err := os.Stat(p); err == nil {
+		return []string{"--ca-certificates", p}
+	}
+	return nil
+}
+
+func (s *Service) runYTDLP(parentCtx context.Context, timeout time.Duration, args ...string) ([]byte, error) {
+	if s.ytSem != nil {
+		select {
+		case s.ytSem <- struct{}{}:
+			defer func() { <-s.ytSem }()
+		case <-parentCtx.Done():
+			return nil, parentCtx.Err()
+		}
+	}
+	fullArgs := append([]string{"--no-cache-dir", "--no-warnings", "--socket-timeout", "12"}, caBundleArgs()...)
+	fullArgs = append(fullArgs, "--force-ipv4")
+	fullArgs = append(fullArgs, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ytPath := strings.TrimSpace(os.Getenv("YT_DLP_PATH"))
+	if ytPath == "" {
+		ytPath = "yt-dlp"
+	}
+	cmd := exec.CommandContext(ctx, ytPath, fullArgs...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 300 {
+			msg = msg[len(msg)-300:]
+		}
+		return nil, fmt.Errorf("yt-dlp error: %w (%s)", err, msg)
 	}
 	return out, nil
+}
+
+// ytDlpSearch searches YouTube without an API key or quota using yt-dlp flat-playlist search.
+func (s *Service) ytDlpSearch(ctx context.Context, query string) (SearchResponse, error) {
+	out, err := s.runYTDLP(ctx, 25*time.Second, "--flat-playlist", "--dump-single-json", "--ignore-errors", "ytsearch10:"+query)
+	if err != nil {
+		return SearchResponse{}, err
+	}
+	var parsed struct {
+		Entries []struct {
+			ID        string  `json:"id"`
+			Title     string  `json:"title"`
+			Channel   string  `json:"channel"`
+			Uploader  string  `json:"uploader"`
+			Duration  float64 `json:"duration"`
+			Thumbnail string  `json:"thumbnail"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return SearchResponse{}, err
+	}
+	res := SearchResponse{State: "ok", Items: []SearchResultItem{}}
+	for _, e := range parsed.Entries {
+		if e.ID == "" {
+			continue
+		}
+		ch := e.Channel
+		if ch == "" {
+			ch = e.Uploader
+		}
+		thumb := e.Thumbnail
+		if thumb == "" {
+			thumb = "https://i.ytimg.com/vi/" + e.ID + "/mqdefault.jpg"
+		}
+		res.Items = append(res.Items, SearchResultItem{ID: e.ID, Title: e.Title, Channel: ch, ThumbnailURL: thumb, DurationSeconds: int(e.Duration)})
+	}
+	return res, nil
 }

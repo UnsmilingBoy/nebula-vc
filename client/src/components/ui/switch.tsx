@@ -21,7 +21,7 @@ Switch.displayName = 'Switch';
 
 export const Badge = ({ children, className, tone = 'neutral' }: { children: React.ReactNode; className?: string; tone?: 'neutral' | 'accent' | 'guest' | 'live' | 'danger' }) => {
   const tones = {
-    neutral: 'bg-white/[0.06] text-muted border-white/10',
+    neutral: 'bg-white/[0.06] text-muted border-white/[0.07]',
     accent: 'bg-accent/12 text-accent border-accent/30',
     guest: 'bg-amber-400/10 text-amber-300 border-amber-400/25',
     live: 'bg-emerald-400/10 text-emerald-300 border-emerald-400/25',

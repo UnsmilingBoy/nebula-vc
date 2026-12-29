@@ -173,7 +173,7 @@ export function StartDMModal() {
           )}
           {selected.length > 1 && <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Group name" maxLength={64} />}
 
-          <div className="max-h-56 space-y-1 overflow-y-auto rounded-control border border-white/10 p-1.5">
+          <div className="max-h-56 space-y-1 overflow-y-auto rounded-control border border-white/[0.07] p-1.5">
             {results.map((u) => {
               const isSel = selected.some((x) => x.id === u.id);
               return (

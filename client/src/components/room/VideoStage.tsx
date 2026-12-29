@@ -22,12 +22,12 @@ function TrackVideo({ participant, source, muted, label }: { participant: LocalP
   }, [sid, subscribed, track]);
 
   return (
-    <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/10 bg-black/70">
+    <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/[0.07] bg-black/70">
       {track && subscribed ? (
         <video ref={ref} autoPlay playsInline muted={muted} className="h-full w-full object-cover" />
       ) : (
         <div className="flex h-full items-center justify-center">
-          <Avatar name={participant.name || participant.identity} accentColor="#B6F23A" size="lg" speaking={participant.isSpeaking} />
+          <Avatar name={participant.name || participant.identity} accentColor="#3A9A6C" size="lg" speaking={participant.isSpeaking} />
         </div>
       )}
       <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between rounded-md bg-black/65 px-2 py-1 text-[10px] text-ink backdrop-blur">
@@ -96,7 +96,7 @@ export function VideoStage() {
   const visible = participants.slice(0, 9);
 
   return (
-    <div className="pointer-events-auto absolute left-3 right-3 top-14 z-20 mx-auto max-w-2xl rounded-panel border border-white/12 bg-surface/90 p-3 shadow-float backdrop-blur-xl">
+    <div className="pointer-events-auto absolute left-3 right-3 top-14 z-20 mx-auto max-w-2xl rounded-panel border border-white/[0.07] bg-surface/90 p-3 shadow-float backdrop-blur-xl">
       <div className="mb-2 flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs font-semibold text-ink">
           <span className="h-2 w-2 rounded-full bg-speaking" /> Live stage · {roomLabel}
@@ -115,8 +115,8 @@ export function VideoStage() {
           if (showShare) return <TrackVideo key={`${p.identity}-s`} participant={p} source={Track.Source.ScreenShare} muted={p.isLocal} label={`${p.name || p.identity} · screen`} />;
           if (showCam) return <TrackVideo key={`${p.identity}-c`} participant={p} source={Track.Source.Camera} muted={p.isLocal} label={p.name || p.identity} />;
           return (
-            <div key={p.identity} className="relative flex aspect-video flex-col items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-black/60">
-              <Avatar name={p.name || p.identity} accentColor={p.isLocal ? '#B6F23A' : '#7DD3FC'} size="lg" speaking={p.isSpeaking || ls.isSpeaking(p.identity)} micMuted={micMuted(p)} />
+            <div key={p.identity} className="relative flex aspect-video flex-col items-center justify-center overflow-hidden rounded-xl border border-white/[0.07] bg-black/60">
+              <Avatar name={p.name || p.identity} accentColor={p.isLocal ? '#3A9A6C' : '#7DD3FC'} size="lg" speaking={p.isSpeaking || ls.isSpeaking(p.identity)} micMuted={micMuted(p)} />
               <div className="mt-2 max-w-[90%] truncate text-[10px] font-medium text-ink">{p.isLocal ? `${p.name} (you)` : p.name || p.identity}</div>
             </div>
           );

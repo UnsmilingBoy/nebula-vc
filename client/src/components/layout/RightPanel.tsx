@@ -11,7 +11,7 @@ export function RightPanel() {
 
   return (
     <aside className={cn('glass flex h-full shrink-0 flex-col border-y-0 border-r-0 z-20 transition-all duration-200', rightTab === 'watch' ? 'w-[296px]' : 'w-[240px]')} aria-label="Planet tools panel">
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-white/10 p-1.5" role="tablist" aria-label="Room tools">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-white/[0.07] p-1.5" role="tablist" aria-label="Room tools">
         <button
           role="tab"
           aria-selected={rightTab === 'chat'}

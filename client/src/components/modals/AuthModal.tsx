@@ -112,7 +112,7 @@ export function AuthModal() {
           </form>
         )}
 
-        <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3 text-[11px] text-muted">
+        <div className="mt-4 flex items-center justify-between border-t border-white/[0.07] pt-3 text-[11px] text-muted">
           <span>{mode === 'demo' ? 'Demo mode' : `${useStore.getState().apiOrigin || 'Same origin'}`}</span>
           <button onClick={setModalSettings} className="text-accent hover:underline">Change server</button>
         </div>

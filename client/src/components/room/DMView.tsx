@@ -41,8 +41,8 @@ export function DMView() {
   return (
     <main className="flex h-full min-w-0 flex-1 bg-bg/30">
       {/* Thread list */}
-      <section className="flex w-56 shrink-0 flex-col border-r border-white/10 bg-surface/50">
-        <div className="flex h-14 items-center justify-between border-b border-white/10 px-3">
+      <section className="flex w-56 shrink-0 flex-col border-r border-white/[0.07] bg-surface/50">
+        <div className="flex h-14 items-center justify-between border-b border-white/[0.07] px-3">
           <button onClick={() => useStore.setState({ viewMode: 'map' })} className="flex items-center gap-1.5 text-xs font-medium text-muted hover:text-ink">
             <ArrowLeft className="h-3.5 w-3.5" /> Orbit map
           </button>
@@ -77,7 +77,7 @@ export function DMView() {
       <section className="flex min-w-0 flex-1 flex-col">
         {thread && viewMode === 'dm' ? (
           <>
-            <div className="flex h-16 shrink-0 items-center justify-between border-b border-white/10 px-4">
+            <div className="flex h-16 shrink-0 items-center justify-between border-b border-white/[0.07] px-4">
               <div className="flex items-center gap-3 min-w-0">
                 <Avatar name={title} accentColor={others[0]?.accentColor} size="md" />
                 <div className="min-w-0">
@@ -95,7 +95,7 @@ export function DMView() {
               </div>
             </div>
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              <div className="rounded-panel border border-white/10 bg-white/[0.03] p-4">
+              <div className="rounded-panel border border-white/[0.07] bg-white/[0.03] p-4">
                 <div className="flex items-center gap-3">
                   {others.slice(0, 3).map((o) => <Avatar key={o.id} name={o.displayName} avatarUrl={o.avatarUrl} accentColor={o.accentColor} size="md" />)}
                   <div>
@@ -107,7 +107,7 @@ export function DMView() {
               {messages.map((m) => (
                 <div key={m.id} className={`flex gap-2.5 ${m.author.id === user?.id ? 'flex-row-reverse' : ''}`}>
                   <Avatar name={m.author.displayName} avatarUrl={m.author.avatarUrl} accentColor={m.author.accentColor} size="sm" />
-                  <div className={`max-w-[70%] rounded-2xl px-3.5 py-2 ${m.author.id === user?.id ? 'bg-accent/15 border border-accent/25' : 'bg-raised border border-white/10'}`}>
+                  <div className={`max-w-[70%] rounded-2xl px-3.5 py-2 ${m.author.id === user?.id ? 'bg-accent/15 border border-accent/25' : 'bg-raised border border-white/[0.07]'}`}>
                     <div className="flex items-center justify-between gap-3 text-[10px] text-muted">
                       <span>{m.author.displayName}</span><span>{formatTime(m.createdAt)}</span>
                     </div>
@@ -117,7 +117,7 @@ export function DMView() {
               ))}
               <div ref={bottomRef} />
             </div>
-            <form onSubmit={submit} className="border-t border-white/10 p-3">
+            <form onSubmit={submit} className="border-t border-white/[0.07] p-3">
               <div className="flex items-center gap-2 rounded-control border border-border bg-bg px-3 focus-within:border-accent/50">
                 <input value={text} onChange={(e) => setText(e.target.value)} placeholder={`Message ${title}…`} className="h-11 flex-1 bg-transparent text-sm text-ink placeholder:text-muted/60 focus:outline-none" />
                 <button type="submit" disabled={!text.trim()} className="flex h-11 w-10 items-center justify-center text-accent disabled:opacity-30" aria-label="Send"><Send className="h-4 w-4" /></button>

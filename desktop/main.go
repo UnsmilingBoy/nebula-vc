@@ -25,6 +25,8 @@ func main() {
 		BackgroundColour:  &options.RGBA{R: 12, G: 13, B: 12, A: 255},
 		AssetServer:       &assetserver.Options{Assets: assets},
 		OnStartup:         app.startup,
+		OnBeforeClose:     app.onBeforeClose,
+		OnShutdown:        app.onShutdown,
 		Bind:              []interface{}{app},
 		DisableResize:     false,
 		Fullscreen:        false,

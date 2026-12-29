@@ -199,7 +199,7 @@ export function SolarMap() {
   return (
     <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden" aria-label="Solar system voice map">
       {/* Top header */}
-      <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-bg/80 px-3 backdrop-blur-xl">
+      <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-bg/80 px-3 backdrop-blur-xl">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
             <Orbit className="h-4 w-4" />
@@ -253,46 +253,6 @@ export function SolarMap() {
         </div>
       </header>
 
-      {/* Zone switcher bar — always crisp, instant switching between planet surface and its 3 moons */}
-      {activePlanet && (
-        <div className="z-20 flex shrink-0 flex-wrap items-center justify-center gap-2 border-b border-white/[0.07] bg-bg/70 px-3 py-2 backdrop-blur-md">
-          <div className="flex items-center gap-1 rounded-full border border-white/10 bg-surface/80 p-1" role="group" aria-label={`Switch zone on ${activePlanet.name}`}>
-            <button
-              onClick={() => void joinRoom(activePlanet.id)}
-              aria-pressed={activeRoomId === activePlanet.id}
-              className={cn('flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors', activeRoomId === activePlanet.id ? 'bg-accent text-on-accent' : 'text-ink hover:bg-white/5')}
-              title={`${activePlanet.name} surface. Hear all moons.`}
-            >
-              <PlanetArt name={activePlanet.name} size={20} />
-              {activePlanet.name} surface
-            </button>
-            {activeMoons.slice(0, 3).map((m) => {
-              const sel = activeRoomId === m.id;
-              const sp = m.participants.some((p) => p.speaking);
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => void joinRoom(m.id)}
-                  aria-pressed={sel}
-                  className={cn('flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors', sel ? 'bg-accent text-on-accent' : 'text-muted hover:bg-white/5 hover:text-ink')}
-                  title={`Join ${m.name}. Hear only ${m.name}.`}
-                >
-                  <MoonArt name={m.name} size={20} />
-                  <span>{m.name}</span>
-                  {m.participants.length > 0 && <span className={cn('text-[10px]', sel ? 'text-on-accent/80' : sp ? 'text-speaking' : 'text-muted')}>{m.participants.length}</span>}
-                </button>
-              );
-            })}
-          </div>
-          {myZoneMeta && (
-            <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-accent" data-testid="hearing-summary" aria-live="polite">
-              <Ear className="h-3.5 w-3.5" />
-              {describeHearing(myZoneMeta, activeMoons)}
-            </span>
-          )}
-        </div>
-      )}
-
       {connectionStatus !== 'online' && mode === 'live' && (
         <div className="z-20 border-b border-amber-400/20 bg-amber-400/10 px-3 py-1.5 text-center text-[11px] text-amber-200">
           Reconnecting to Nebula server…
@@ -338,7 +298,7 @@ export function SolarMap() {
               <div key={p.id} className="pointer-events-none absolute" style={{ left: p.spatialX, top: p.spatialY }}>
                 {/* Orbit path */}
                 <svg className="pointer-events-none absolute overflow-visible" width="1" height="1">
-                  <circle cx="0" cy="0" r={orbit} fill="none" stroke={isCurrentSystem ? 'rgba(182,242,58,0.26)' : isHovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.11)'} strokeWidth={isCurrentSystem ? 1.4 : 1} strokeDasharray="4 6" />
+                  <circle cx="0" cy="0" r={orbit} fill="none" stroke={isCurrentSystem ? 'rgba(58,154,108,0.26)' : isHovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.11)'} strokeWidth={isCurrentSystem ? 1.4 : 1} strokeDasharray="4 6" />
                   <circle cx="0" cy="0" r={sr + 12} fill="none" stroke="rgba(255,255,255,0.04)" strokeWidth="1" />
                 </svg>
 
@@ -355,7 +315,7 @@ export function SolarMap() {
                   style={{ width: sr * 2 + 20, height: sr * 2 + 20, transform: isHovered && !reduceEffects ? 'translate(-50%, -50%) scale(1.03)' : 'translate(-50%, -50%)' }}
                   title={`Join ${p.name} surface`}
                 >
-                  {onSurface && <span className="absolute inset-1 rounded-full border-2 border-accent shadow-[0_0_24px_rgba(182,242,58,0.22)]" />}
+                  {onSurface && <span className="absolute inset-1 rounded-full border-2 border-accent shadow-[0_0_24px_rgba(58,154,108,0.22)]" />}
                   <PlanetArt name={p.name} size={sr * 2} className="block h-full w-full" />
 
                   {/* Surface occupant avatars along lower rim */}
@@ -385,8 +345,10 @@ export function SolarMap() {
                 {/* Planet label */}
                 <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-center" style={{ top: orbit + 34 }}>
                   <div className={cn('text-xs font-semibold tracking-wide', onSurface ? 'text-accent' : 'text-ink')}>{p.name}</div>
-                  <div className="text-[10px] text-muted">
-                    {onSurface ? 'You are here' : `${surfacePeople.length} on surface, ${moonPeopleCount} on moons`}
+                  <div className="max-w-[170px] text-[10px] leading-snug text-muted" style={{ whiteSpace: 'normal' }}>
+                    {surfacePeople.length
+                      ? surfacePeople.slice(0, 3).map((pt) => pt.userId === user?.id ? 'You' : pt.displayName).join(', ') + (surfacePeople.length > 3 ? ` +${surfacePeople.length - 3}` : '')
+                      : 'Empty surface'}
                   </div>
                 </div>
 
@@ -409,7 +371,7 @@ export function SolarMap() {
                       aria-label={`${m.name} moon, ${m.participants.length} people${isMoonHere ? ', you are here' : ''}`}
                       title={m.topic ? `${m.name}: ${m.topic}` : `Join ${m.name} moon`}
                       className={cn(
-                        'pointer-events-auto absolute flex w-[86px] flex-col items-center rounded-2xl py-1.5 transition-all duration-150',
+                        'pointer-events-auto absolute flex w-[104px] flex-col items-center rounded-2xl py-1.5 transition-all duration-150',
                         isDropTarget ? 'bg-accent/25 ring-2 ring-accent scale-110' : isMoonHere ? 'bg-accent/[0.12] ring-1 ring-accent/70' : 'hover:bg-white/[0.06]',
                       )}
                       style={{ left: mx, top: my, transform: 'translate(-50%, -50%)' }}
@@ -419,8 +381,10 @@ export function SolarMap() {
                         {mSpeaking && <Volume2 className="absolute -right-2 -top-1 h-3.5 w-3.5 rounded-full bg-surface p-0.5 text-speaking" />}
                       </span>
                       <span className={cn('mt-2 text-[11px] font-semibold leading-tight', isMoonHere ? 'text-accent' : 'text-ink')}>{m.name}</span>
-                      <span className="text-[10px] leading-tight text-muted">
-                        {isMoonHere ? 'you are here' : m.participants.length ? `${m.participants.length} here` : 'empty'}
+                      <span className="mt-0.5 w-full px-0.5 text-center text-[10px] leading-tight text-muted line-clamp-2" style={{ whiteSpace: 'normal' }}>
+                        {m.participants.length
+                          ? m.participants.slice(0, 3).map((pt) => pt.userId === user?.id ? 'You' : pt.displayName).join(', ') + (m.participants.length > 3 ? ` +${m.participants.length - 3}` : '')
+                          : 'empty'}
                       </span>
                     </button>
                   );
@@ -437,7 +401,7 @@ export function SolarMap() {
           )}
 
           {!planets.length && (
-            <div className="pointer-events-auto absolute left-1/2 top-1/2 w-72 -translate-x-1/2 -translate-y-1/2 rounded-panel border border-white/10 bg-surface/95 p-5 text-center">
+            <div className="pointer-events-auto absolute left-1/2 top-1/2 w-72 -translate-x-1/2 -translate-y-1/2 rounded-panel border border-white/[0.07] bg-surface/95 p-5 text-center">
               <Compass className="mx-auto mb-2 h-7 w-7 text-accent" />
               <p className="text-sm font-semibold">No planets here yet</p>
               <p className="mt-1 text-xs text-muted">Browse public servers or create a planet with three moons.</p>
@@ -445,32 +409,6 @@ export function SolarMap() {
             </div>
           )}
         </motion.div>
-
-        {/* Hearing explainer card (bottom left) */}
-        {activePlanet && myZoneMeta && !isSmallMap && (
-          <div className="glass pointer-events-auto absolute bottom-24 left-3 w-[186px] rounded-panel p-2.5" data-testid="zone-explainer-card">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1 text-xs font-semibold text-accent">
-                <Info className="h-3 w-3" /> {myZoneMeta.zoneKind === 'moon' ? 'Moon mode' : 'Planet mix'}
-              </span>
-              <button onClick={fitAll} className="text-[10px] text-muted hover:text-accent">Fit all</button>
-            </div>
-            <p className="mt-1 text-[10px] leading-snug text-muted">
-              {myZoneMeta.zoneKind === 'moon' ? `Hearing ${activeZone?.name} only.` : `Hearing ${activePlanet.name} and its moons.`}
-            </p>
-            <div className="mt-1.5 flex flex-wrap gap-1 text-[10px]">
-              {activeMoons.slice(0, 3).map((m) => {
-                const inThisMoon = activeRoomId === m.id;
-                const audible = myZoneMeta.zoneKind === 'planet' || inThisMoon;
-                return (
-                  <span key={m.id} className={cn('rounded-full border px-2 py-0.5', audible ? 'border-accent/30 bg-accent/10 text-accent' : 'border-white/10 bg-white/[0.03] text-muted/60')}>
-                    <span className="inline-flex items-center gap-1">{m.name} {audible ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3 opacity-50" />}</span>
-                  </span>
-                );
-              })}
-            </div>
-          </div>
-        )}
 
         {/* Minimap */}
         {planets.length > 2 && (

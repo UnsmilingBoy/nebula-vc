@@ -3,7 +3,8 @@ import type {
   BotState, DMThread, Message, Participant, PresencePatch, Room, Server, ServerMember, SessionInfo, User,
 } from '@/types/models';
 import { getClient, getLiveClient, useDemoMode, useLiveMode } from '@/services/runtime';
-import { ApiError, HttpNebulaClient, isWails, normalizeServerOrigin } from '@/services/http-client';
+import { ApiError, DEFAULT_SERVER_ORIGIN, HttpNebulaClient, isWails } from '@/services/http-client';
+import { DEFAULT_HOTKEYS, isHotkeyConflict, loadHotkeys, saveHotkeys, type HotkeyMap } from '@/services/hotkeys';
 import type { LiveKitSession } from '@/services/livekit-session';
 import { normalizeZoneMeta, shouldHearZone, type ZoneMeta } from '@/services/hearing';
 import type { RemoteParticipant } from 'livekit-client';
@@ -52,12 +53,14 @@ interface StoreState {
   watchMuted: boolean;
   connectionError: string | null;
   messagesLoading: boolean;
+  pingMs: number | null;
 
   muted: boolean;
   deafened: boolean;
   cameraOn: boolean;
   screenSharing: boolean;
   pushToTalk: boolean;
+  hotkeys: HotkeyMap;
   holdingTalk: boolean;
   speakingSelf: boolean;
   edgeOverhearing: boolean;
@@ -74,7 +77,7 @@ interface StoreState {
   toast: { id: string; message: string; tone: 'info' | 'error' | 'success' } | null;
 
   boot: () => Promise<void>;
-  connectToOrigin: (origin: string) => Promise<void>;
+  connectToOrigin: (origin?: string) => Promise<void>;
   showToast: (message: string, tone?: 'info' | 'error' | 'success') => void;
   setModal: (name: ModalName, open: boolean) => void;
   openProfile: (user?: User) => void;
@@ -103,6 +106,8 @@ interface StoreState {
   toggleCamera: () => Promise<void>;
   toggleScreenShare: () => Promise<void>;
   setPushToTalk: (v: boolean) => void;
+  setHotkey: (action: keyof HotkeyMap, code: string) => boolean;
+  resetHotkeys: () => void;
   setHoldingTalk: (v: boolean) => void;
 
   sendMessage: (body: string, attachmentUrl?: string) => Promise<void>;
@@ -147,14 +152,8 @@ function parseParticipantZone(p: RemoteParticipant, fallbackPlanetId: string): Z
 }
 
 async function detectOrigin(): Promise<string> {
-  const saved = localStorage.getItem('nebula.apiOrigin');
-  if (saved !== null) return saved;
-  if (isWails() && window.go?.main?.App?.GetServerURL) {
-    try {
-      return String(await window.go.main.App.GetServerURL()).replace(/\/$/, '');
-    } catch { /* fallback */ }
-  }
-  return (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+  localStorage.setItem('nebula.apiOrigin', DEFAULT_SERVER_ORIGIN);
+  return DEFAULT_SERVER_ORIGIN;
 }
 
 function makeSelfParticipant(user: User, roomId: string, st: StoreState, speaking: boolean): Participant {
@@ -228,7 +227,7 @@ export const useStore = create<StoreState>((set, get) => {
         set({ messages: { ...state.messages, [key]: [...existing, payload].slice(-250) } });
       }
     } else if (event === 'presence.updated') {
-      const merged: Participant = { avatarUrl: '', accentColor: '#B6F23A', micMuted: false, deafened: false, cameraOn: false, speaking: false, edgeOverhearing: false, x: 0, y: 0, username: '', displayName: payload.displayName || 'Member', userId: payload.userId, isGuest: Boolean(payload.isGuest), joinedAt: new Date().toISOString(), ...payload };
+      const merged: Participant = { avatarUrl: '', accentColor: '#3A9A6C', micMuted: false, deafened: false, cameraOn: false, speaking: false, edgeOverhearing: false, x: 0, y: 0, username: '', displayName: payload.displayName || 'Member', userId: payload.userId, isGuest: Boolean(payload.isGuest), joinedAt: new Date().toISOString(), ...payload };
       // Preserve avatar/accent from existing participant if server payload omitted them.
       const room = state.rooms.find((r) => r.id === payload.roomId);
       const prev = room?.participants.find((p) => p.userId === payload.userId);
@@ -266,6 +265,22 @@ export const useStore = create<StoreState>((set, get) => {
     rt?.sendPresence(patch);
     set({ rooms: upsertParticipantInRooms(s.rooms, { ...makeSelfParticipant(s.user, patch.roomId, s, patch.speaking), ...patch }) });
     lk?.syncVolumes();
+  }
+
+  let pingTimer: number | undefined;
+  function startPingLoop() {
+    if (pingTimer) clearInterval(pingTimer);
+    const tick = async () => {
+      const st = get();
+      if (st.mode !== 'live' || !st.apiOrigin) return;
+      try {
+        const t0 = performance.now();
+        await fetch(`${st.apiOrigin}/health`, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+        set({ pingMs: Math.max(1, Math.round(performance.now() - t0)) });
+      } catch { set({ pingMs: null }); }
+    };
+    void tick();
+    pingTimer = window.setInterval(() => { void tick(); }, 10_000);
   }
 
   function startPresenceLoop() {
@@ -320,11 +335,13 @@ export const useStore = create<StoreState>((set, get) => {
     watchMuted: false,
     connectionError: null,
     messagesLoading: false,
+    pingMs: null,
     muted: false,
     deafened: false,
     cameraOn: false,
     screenSharing: false,
-    pushToTalk: localStorage.getItem('nebula.pushToTalk') === '1',
+    pushToTalk: false,
+    hotkeys: loadHotkeys(),
     holdingTalk: false,
     speakingSelf: false,
     edgeOverhearing: false,
@@ -344,7 +361,7 @@ export const useStore = create<StoreState>((set, get) => {
       set({ apiOrigin: origin, booting: true });
       try {
         const healthUrl = `${origin}/health`;
-        const res = await fetch(healthUrl, { signal: AbortSignal.timeout(1800) });
+        const res = await fetch(healthUrl, { signal: AbortSignal.timeout(8000) });
         if (!res.ok) throw new Error('unhealthy');
 
         const http = useLiveMode(origin || undefined);
@@ -355,13 +372,15 @@ export const useStore = create<StoreState>((set, get) => {
           set({ mode: 'live', user: restored.user, session: restored.session, apiOrigin: http.getOrigin() });
           connectRealtimeBridge(http);
           const servers = await http.listServers();
-          set({ servers });
-          if (servers.length) {
-            await loadServerData(servers[0].id);
-            await enterInitialRoom();
-          }
+          set({ servers, connectionStatus: 'online', booting: false });
+          startPingLoop();
           startPresenceLoop();
-          set({ connectionStatus: 'online', booting: false });
+        startPingLoop();
+          void (async () => {
+            if (servers.length) {
+              try { await loadServerData(servers[0].id); await enterInitialRoom(); } catch { /* room load non-fatal */ }
+            }
+          })();
           return;
         }
         // Frictionless nickname-only guest entry (no login wall).
@@ -371,13 +390,14 @@ export const useStore = create<StoreState>((set, get) => {
         set({ mode: 'live', user: guest.user, session: guest.session, apiOrigin: http.getOrigin() });
         connectRealtimeBridge(http);
         const servers = await http.listServers();
-        set({ servers });
-        if (servers.length) {
-          await loadServerData(servers[0].id);
-          await enterInitialRoom();
-        }
+        set({ servers, connectionStatus: 'online', booting: false });
         startPresenceLoop();
-        set({ connectionStatus: 'online', booting: false });
+        startPingLoop();
+        void (async () => {
+          if (servers.length) {
+            try { await loadServerData(servers[0].id); await enterInitialRoom(); } catch { /* room load non-fatal */ }
+          }
+        })();
         notify(`Entered as ${guest.user.displayName}. Guest pass lasts 2 hours.`, 'info');
         return;
       } catch {
@@ -387,18 +407,8 @@ export const useStore = create<StoreState>((set, get) => {
       }
     },
 
-    connectToOrigin: async (rawOrigin: string) => {
-      let clean: string;
-      try {
-        clean = normalizeServerOrigin(rawOrigin);
-      } catch (e) {
-        notify(e instanceof Error ? e.message : 'Enter a valid server address.', 'error');
-        return;
-      }
-      if (!clean) {
-        notify('Enter your server address first.', 'error');
-        return;
-      }
+    connectToOrigin: async () => {
+      const clean = DEFAULT_SERVER_ORIGIN;
 
       const wasOnGate = Boolean(get().connectionError);
       const prevOrigin = get().apiOrigin;
@@ -437,16 +447,18 @@ export const useStore = create<StoreState>((set, get) => {
         });
         connectRealtimeBridge(http);
         startPresenceLoop();
+        startPingLoop();
 
         try {
           const servers = await http.listServers();
-          set({ servers });
-          if (servers.length) {
-            await loadServerData(servers[0].id);
-            await enterInitialRoom();
-          }
+          set({ servers, connectionError: null, booting: false });
+          void (async () => {
+            if (servers.length) {
+              try { await loadServerData(servers[0].id); await enterInitialRoom(); } catch { /* room load non-fatal */ }
+            }
+          })();
         } catch {
-          notify('Connected, but loading servers took too long. Try opening Servers.', 'info');
+          set({ connectionError: null, booting: false });
         }
         notify(`Connected as ${auth.user.displayName}`, 'success');
       } catch (e) {
@@ -715,10 +727,10 @@ export const useStore = create<StoreState>((set, get) => {
     },
 
     setMuted: async (m) => {
-      set({ muted: m || get().deafened });
+      set({ muted: Boolean(m || get().deafened) });
       if (lk && getClient().kind === 'live') {
-        const active = !get().muted && (!get().pushToTalk || get().holdingTalk);
-        await lk.setMic(active);
+        const st = get();
+        await lk.setMic(!st.muted && !st.deafened && (!st.pushToTalk || st.holdingTalk));
       }
       pushPresence();
     },
@@ -726,7 +738,8 @@ export const useStore = create<StoreState>((set, get) => {
     setDeafened: async (d) => {
       set({ deafened: d, muted: d ? true : get().muted });
       if (lk && getClient().kind === 'live') {
-        await lk.setMic(!d && !get().muted && !get().pushToTalk);
+        const st = get();
+        await lk.setMic(!st.deafened && !st.muted && (!st.pushToTalk || st.holdingTalk));
         lk.syncVolumes();
       }
       pushPresence();
@@ -759,15 +772,32 @@ export const useStore = create<StoreState>((set, get) => {
     setPushToTalk: (v) => {
       persistPref('nebula.pushToTalk', v ? '1' : '0');
       set({ pushToTalk: v, holdingTalk: false });
-      if (lk && getClient().kind === 'live') void lk.setMic(!v && !get().muted);
+      if (lk && getClient().kind === 'live') {
+        void lk.setMic(!get().muted && !get().deafened && !v);
+      }
       pushPresence();
+    },
+
+    setHotkey: (action, code) => {
+      const current = get().hotkeys;
+      if (isHotkeyConflict(current, action, code)) return false;
+      const next = { ...current, [action]: code };
+      saveHotkeys(next);
+      set({ hotkeys: next });
+      return true;
+    },
+
+    resetHotkeys: () => {
+      saveHotkeys(DEFAULT_HOTKEYS);
+      set({ hotkeys: { ...DEFAULT_HOTKEYS } });
     },
 
     setHoldingTalk: (v) => {
       if (!get().pushToTalk) return;
-      if (v && (get().muted || get().deafened)) return;
-      set({ holdingTalk: v });
-      if (lk && getClient().kind === 'live') void lk.setMic(v);
+      const next = Boolean(v && !get().muted && !get().deafened);
+      if (next === get().holdingTalk) return;
+      set({ holdingTalk: next });
+      if (lk && getClient().kind === 'live') void lk.setMic(next);
       pushPresence({ speaking: v, micMuted: !v });
     },
 
@@ -956,7 +986,7 @@ export const useStore = create<StoreState>((set, get) => {
       rt = mock.connectRealtime('', { onEvent: (e, p) => handleRealtime(e, p) });
       const me = await mock.getMe();
       const servers = await mock.listServers();
-      set({ mode: 'demo', connectionStatus: 'demo', connectionError: null, user: me.user, session: me.session, servers, openModal: { ...get().openModal, auth: false } });
+      set({ mode: 'demo', connectionStatus: 'demo', connectionError: null, pingMs: null, user: me.user, session: me.session, servers, openModal: { ...get().openModal, auth: false } });
       await loadServerData(servers[0].id);
       await enterInitialRoom();
     },

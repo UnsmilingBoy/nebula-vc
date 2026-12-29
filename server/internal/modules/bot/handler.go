@@ -107,3 +107,16 @@ func (h *Handler) YouTubeSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	apperror.WriteJSON(w, http.StatusOK, resp)
 }
+
+func (h *Handler) AudioURL(w http.ResponseWriter, r *http.Request) {
+	roomID, ok := h.allowed(w, r)
+	if !ok {
+		return
+	}
+	resp, err := h.svc.GetAudioURL(r.Context(), roomID, r.URL.Query().Get("itemId"), r.URL.Query().Get("refresh") == "1")
+	if err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, resp)
+}

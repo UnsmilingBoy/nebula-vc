@@ -57,7 +57,7 @@ export function ChatPanel({ compact = false }: { compact?: boolean }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="border-b border-white/10 px-3.5 py-2.5">
+      <div className="border-b border-white/[0.07] px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <Hash className="h-4 w-4 text-accent" />
           <h3 className="truncate text-sm font-semibold text-ink">{room ? (parent ? `${parent.name} / ${room.name}` : `${room.name} · Surface`) : 'Chat'}</h3>
@@ -96,7 +96,7 @@ export function ChatPanel({ compact = false }: { compact?: boolean }) {
               <p className="mt-0.5 break-words text-xs leading-relaxed text-ink/90">{renderBody(m.body)}</p>
               {m.attachmentUrl && (
                 /\.(png|jpe?g|gif|webp)(\?|$)/i.test(m.attachmentUrl) ? (
-                  <img src={m.attachmentUrl} alt="Attachment" className="mt-1.5 max-h-36 w-full rounded-lg border border-white/10 object-cover" loading="lazy" />
+                  <img src={m.attachmentUrl} alt="Attachment" className="mt-1.5 max-h-36 w-full rounded-lg border border-white/[0.07] object-cover" loading="lazy" />
                 ) : (
                   <a href={m.attachmentUrl} target="_blank" rel="noopener noreferrer" className="mt-1 block text-[11px] text-accent underline break-all">{m.attachmentUrl}</a>
                 )

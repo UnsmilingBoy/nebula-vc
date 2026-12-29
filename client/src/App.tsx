@@ -95,7 +95,7 @@ function ToastHost() {
           role="status"
           aria-live="polite"
           className={`fixed bottom-24 left-1/2 z-[80] flex max-w-[min(520px,90vw)] -translate-x-1/2 items-center gap-2 rounded-panel border px-4 py-2.5 text-xs shadow-float backdrop-blur-xl ${
-            toast.tone === 'error' ? 'border-danger/35 bg-danger/20 text-ink' : toast.tone === 'success' ? 'border-accent/40 bg-accent/15 text-ink' : 'border-white/15 bg-surface/95 text-ink'
+            toast.tone === 'error' ? 'border-danger/35 bg-danger/20 text-ink' : toast.tone === 'success' ? 'border-accent/40 bg-accent/15 text-ink' : 'border-white/[0.07] bg-surface/95 text-ink'
           }`}
         >
           <span className="leading-relaxed">{toast.message}</span>

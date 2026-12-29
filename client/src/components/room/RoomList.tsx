@@ -62,7 +62,7 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
         <div className="flex items-center gap-1">
           <button
             onClick={() => openServerHub('discover')}
-            className={cn('lift flex h-11 min-w-0 flex-1 items-center gap-2 rounded-control border border-white/10 bg-white/[0.04] px-2.5 text-left hover:bg-raised', leftCollapsed && 'justify-center px-0')}
+            className={cn('lift flex h-11 min-w-0 flex-1 items-center gap-2 rounded-control border border-white/[0.07] bg-white/[0.04] px-2.5 text-left hover:bg-raised', leftCollapsed && 'justify-center px-0')}
             title="Switch server · discover public servers"
           >
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent/15 text-xs font-bold text-accent border border-accent/25">
@@ -106,7 +106,7 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
               placeholder="Find a planet…"
               className="h-9 w-full rounded-control border border-border bg-bg/70 pl-8 pr-11 text-xs text-ink placeholder:text-muted/70 focus:border-accent/50 focus:outline-none"
             />
-            <kbd className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 rounded border border-white/10 bg-white/5 px-1 text-[9px] text-muted">Ctrl K</kbd>
+            <kbd className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 rounded border border-white/[0.07] bg-white/5 px-1 text-[9px] text-muted">Ctrl K</kbd>
           </label>
         </div>
       )}
@@ -134,7 +134,7 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
                 onMouseLeave={() => setHoveredRoom(null)}
                 className={cn(
                   'flex items-center rounded-control border transition-colors',
-                  isSystemActive ? 'border-accent/40 bg-accent/[0.10]' : isHovered ? 'border-white/15 bg-white/[0.05]' : 'border-transparent hover:bg-white/[0.04]',
+                  isSystemActive ? 'border-accent/40 bg-accent/[0.10]' : isHovered ? 'border-white/[0.07] bg-white/[0.05]' : 'border-transparent hover:bg-white/[0.04]',
                   leftCollapsed && 'justify-center'
                 )}
               >
@@ -184,11 +184,11 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
                         <MoonArt name={m.name} size={20} />
                         <span className="min-w-0 flex-1">
                           <span className={cn('block truncate text-xs font-medium leading-tight', isMoonActive ? 'text-accent' : 'text-ink/90')}>{m.name}</span>
-                          <span className="block text-[10px] text-muted leading-tight">
-                            {isMoonActive ? 'You are here' : m.participants.length ? `${m.participants.length} here` : 'Empty'}
+                          <span className="block truncate text-[10px] text-muted leading-tight">
+                            {m.participants.length ? m.participants.map((pt) => pt.userId === user?.id ? 'You' : pt.displayName).join(', ') : 'Empty'}
                           </span>
                         </span>
-                        {speakingM && <span className="h-1.5 w-1.5 rounded-full bg-speaking shadow-[0_0_6px_#4ADE80]" aria-label="Speaking on moon" />}
+                        {speakingM && <span className="h-1.5 w-1.5 rounded-full bg-speaking shadow-[0_0_6px_#48B880]" aria-label="Speaking on moon" />}
                       </button>
                     );
                   })}
@@ -201,14 +201,14 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
         {!leftCollapsed && (
           <button
             onClick={() => setModal('room', true)}
-            className="mt-2 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-control border border-dashed border-white/12 text-xs font-medium text-muted hover:border-accent/40 hover:text-accent"
+            className="mt-2 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-control border border-dashed border-white/[0.07] text-xs font-medium text-muted hover:border-accent/40 hover:text-accent"
           >
             <Plus className="h-3.5 w-3.5" /> + New planet
           </button>
         )}
       </div>
 
-      <div className="border-t border-white/10 p-2 space-y-1">
+      <div className="border-t border-white/[0.07] p-2 space-y-1">
         <button
           onClick={() => {
             if (user?.isGuest) { setModal('auth', true); return; }

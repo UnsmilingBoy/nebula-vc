@@ -2,7 +2,10 @@ module nebula/desktop
 
 go 1.27.4
 
-require github.com/wailsapp/wails/v2 v2.17.6
+require (
+	fyne.io/systray v1.11.0
+	github.com/wailsapp/wails/v2 v2.17.6
+)
 
 require (
 	git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3 // indirect

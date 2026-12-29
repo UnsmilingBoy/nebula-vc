@@ -50,7 +50,7 @@ func (s *Service) Update(ctx context.Context, userID string, isGuest bool, req U
 	}
 	if req.AccentColor != nil {
 		if !colorRe.MatchString(*req.AccentColor) {
-			return User{}, apperror.ErrValidation("Accent color must be a hex color like #B6F23A.")
+			return User{}, apperror.ErrValidation("Accent color must be a hex color like #3A9A6C.")
 		}
 		upper := strings.ToUpper(*req.AccentColor)
 		req.AccentColor = &upper

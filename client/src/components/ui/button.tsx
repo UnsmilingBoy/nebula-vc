@@ -11,7 +11,7 @@ const buttonVariants = cva(
         default: 'bg-accent text-on-accent hover:bg-accent/90 font-semibold',
         secondary: 'bg-raised text-ink border border-border hover:border-accent/40',
         ghost: 'bg-transparent text-muted hover:text-ink hover:bg-white/[0.06]',
-        outline: 'border border-white/12 bg-surface/70 text-ink hover:border-accent/40 hover:bg-raised/70',
+        outline: 'border border-white/[0.07] bg-surface/70 text-ink hover:border-accent/40 hover:bg-raised/70',
         destructive: 'bg-danger/15 text-danger border border-danger/30 hover:bg-danger/25',
       },
       size: {

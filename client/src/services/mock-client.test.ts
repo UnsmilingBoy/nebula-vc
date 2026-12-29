@@ -42,8 +42,11 @@ describe('guest restrictions and Nebula clients', () => {
     const rid = rooms[0].id;
     const q = await client.searchYouTube('quota test');
     expect(q.state).toBe('quota_exceeded');
+    const initial = await client.getBotState(rid);
+    expect(initial.currentItem).toBeNull();
+    expect(initial.queue).toHaveLength(0);
     const added = await client.addBotItem(rid, 'https://youtu.be/Zi_XLOBDo_Y');
-    expect(added.queue.some((i) => i.sourceId === 'Zi_XLOBDo_Y')).toBe(true);
+    expect(added.currentItem?.sourceId).toBe('Zi_XLOBDo_Y');
     const paused = await client.botControl(rid, 'pause');
     expect(paused.isPlaying).toBe(false);
   });

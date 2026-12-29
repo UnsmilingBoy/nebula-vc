@@ -16,7 +16,7 @@ function makeUser(partial: Partial<User> & Pick<User, 'id' | 'username' | 'displ
     bio: '',
     pronouns: '',
     customStatus: '',
-    accentColor: '#B6F23A',
+    accentColor: '#3A9A6C',
     isGuest: false,
     lastSeenAt: iso(-60_000),
     createdAt: iso(-1000 * 60 * 60 * 24 * 90),
@@ -67,7 +67,7 @@ export class MockNebulaClient implements NebulaClient {
   private speakerTimer: number | null = null;
 
   private users: User[] = [
-    makeUser({ id: 'u-nova', username: 'nova', displayName: 'Nova', accentColor: '#B6F23A', bio: 'Synths, space maps, and side projects.', customStatus: 'around', pronouns: 'they/them' }),
+    makeUser({ id: 'u-nova', username: 'nova', displayName: 'Nova', accentColor: '#3A9A6C', bio: 'Synths, space maps, and side projects.', customStatus: 'around', pronouns: 'they/them' }),
     makeUser({ id: 'u-kai', username: 'kairos', displayName: 'Kairos', accentColor: '#7DD3FC', bio: 'Rust, WebRTC and espresso. Mostly in The Foundry.', customStatus: 'at my desk', pronouns: 'he/him' }),
     makeUser({ id: 'u-mira', username: 'mira', displayName: 'Mira Sol', accentColor: '#FDA4AF', bio: 'Books, film, and good playlists.', customStatus: "picking tonight's movie", pronouns: 'she/her' }),
     makeUser({ id: 'u-theo', username: 'theo', displayName: 'Theo Vance', accentColor: '#C4B5FD', bio: 'DevOps & self-hosting nerd.', customStatus: 'working', pronouns: 'he/him' }),
@@ -93,7 +93,7 @@ export class MockNebulaClient implements NebulaClient {
 
   constructor(asGuest = false, guestNickname = 'Wanderer') {
     this.user = asGuest
-      ? makeUser({ id: 'guest-me', username: 'guest_nova', displayName: guestNickname, isGuest: true, accentColor: '#B6F23A' })
+      ? makeUser({ id: 'guest-me', username: 'guest_nova', displayName: guestNickname, isGuest: true, accentColor: '#3A9A6C' })
       : this.users[0];
     if (asGuest) {
       this.sessionIsGuest = true;
@@ -201,16 +201,7 @@ export class MockNebulaClient implements NebulaClient {
   }
 
   private seedBot(r: Room) {
-    const starter: Record<string, [string, string, string, string]> = {
-      'srv-commons-jupiter': ['youtube', '60ItHLz5WEA', 'Alan Walker - Faded', 'Mira Sol'],
-      'srv-commons-jupiter-europa': ['youtube', 'hLQl3WQQoQ0', 'Adele. Someone Like You', 'Mira Sol'],
-      'srv-commons-saturn-titan': ['youtube', '9bZkp7q19f0', 'PSY. GANGNAM STYLE', 'Jun Park'],
-      'srv-commons-neptune-triton': ['youtube', 'kXYiU_JCYtU', 'Linkin Park. Numb', 'Theo Vance'],
-    };
-    const s = starter[r.id];
-    const cur = s ? this.mkItem(r.id, s[0] as 'youtube' | 'media', s[1], s[2], s[3], 1) : null;
-    const q = [this.mkItem(r.id, 'youtube', 'Zi_XLOBDo_Y', 'Michael Jackson. Billie Jean', 'Theo Vance', 2), this.mkItem(r.id, 'youtube', 'lp-EO5I60KA', 'Ed Sheeran. Thinking Out Loud', 'Mira Sol', 3)];
-    this.botMap.set(r.id, { st: { roomId: r.id, currentItem: cur, isPlaying: Boolean(cur), positionMs: cur ? 84_000 : 0, queue: cur ? q : [], skipVotes: 1, skipNeeded: 3, updatedAt: Date.now() }, basePosMs: cur ? 84_000 : 0, startedAt: Date.now() });
+    this.botMap.set(r.id, { st: { roomId: r.id, currentItem: null, isPlaying: false, positionMs: 0, queue: [], skipVotes: 0, skipNeeded: 1, updatedAt: Date.now() }, basePosMs: 0, startedAt: 0 });
   }
 
   private mkItem(roomId: string, sourceType: 'youtube' | 'media', sourceId: string, title: string, addedByName: string, pos: number): BotItem {
@@ -229,7 +220,7 @@ export class MockNebulaClient implements NebulaClient {
       ? [
           { who: u('u-kai'), body: 'anyone down for another ranked?', ago: -12 * 60_000 },
           { who: u('u-theo'), body: 'give me 5 min', ago: -8 * 60_000 },
-          { who: u('u-mira'), body: 'i put two tracks in the queue on jupiter', ago: -3 * 60_000 },
+          { who: u('u-mira'), body: 'put a song in the music tab if you want', ago: -3 * 60_000 },
         ]
       : [
           { who: u('u-mira'), body: 'hey all, welcome in', ago: -15 * 60_000 },
@@ -261,7 +252,7 @@ export class MockNebulaClient implements NebulaClient {
     if (nickname.trim().length < 2 || nickname.trim().length > 32) throw new ApiError(422, 'VALIDATION_ERROR', 'Nickname must be 2–32 characters.');
     this.sessionIsGuest = true;
     this.guestExpiresAt = new Date(Date.now() + 2 * 3600_000).toISOString();
-    this.user = makeUser({ id: 'guest-me', username: 'guest_' + Math.random().toString(36).slice(2, 7), displayName: nickname.trim(), isGuest: true, accentColor: '#B6F23A' });
+    this.user = makeUser({ id: 'guest-me', username: 'guest_' + Math.random().toString(36).slice(2, 7), displayName: nickname.trim(), isGuest: true, accentColor: '#3A9A6C' });
     return this.authResp();
   }
 
@@ -271,7 +262,7 @@ export class MockNebulaClient implements NebulaClient {
     if (req.password.length < 10) throw new ApiError(422, 'VALIDATION_ERROR', 'Password must be at least 10 characters.');
     this.sessionIsGuest = false;
     this.guestExpiresAt = null;
-    this.user = makeUser({ id: 'u-nova', username: req.username, displayName: req.displayName || req.username, accentColor: '#B6F23A', bio: this.users[0].bio });
+    this.user = makeUser({ id: 'u-nova', username: req.username, displayName: req.displayName || req.username, accentColor: '#3A9A6C', bio: this.users[0].bio });
     return this.authResp();
   }
 
@@ -503,6 +494,14 @@ export class MockNebulaClient implements NebulaClient {
     entry.st.updatedAt = Date.now();
     this.handlers?.onEvent('bot.updated', this.snapshotBot(roomId));
     return this.getBotState(roomId);
+  }
+
+  async getBotAudioUrl(roomId: string) {
+    await delay(150);
+    const cur = this.botMap.get(roomId)?.st.currentItem;
+    if (!cur) throw new Error('Nothing is playing.');
+    if (cur.sourceType !== 'youtube') return { url: cur.sourceId, sourceType: 'direct', durationSeconds: cur.durationSeconds };
+    return { url: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3', sourceType: 'youtube-audio', durationSeconds: cur.durationSeconds };
   }
 
   async voteSkip(roomId: string): Promise<BotState> {

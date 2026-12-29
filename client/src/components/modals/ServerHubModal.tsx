@@ -76,9 +76,9 @@ export function ServerHubModal() {
               const active = srv.id === activeServerId;
               const isGuest = Boolean(user?.isGuest);
               return (
-                <div key={srv.id} className={cn('rounded-panel border p-3 transition-colors', active ? 'border-accent/45 bg-accent/[0.07]' : 'border-white/10 bg-raised/45')}>
+                <div key={srv.id} className={cn('rounded-panel border p-3 transition-colors', active ? 'border-accent/45 bg-accent/[0.07]' : 'border-white/[0.07] bg-raised/45')}>
                   <div className="flex items-start gap-3">
-                    <div className={cn('flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border text-sm font-bold', srv.isPublic ? 'border-accent/30 bg-accent/10 text-accent' : 'border-white/15 bg-raised text-muted')}>
+                    <div className={cn('flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border text-sm font-bold', srv.isPublic ? 'border-accent/30 bg-accent/10 text-accent' : 'border-white/[0.07] bg-raised text-muted')}>
                       {srv.iconUrl ? <img src={srv.iconUrl} alt="" className="h-full w-full rounded-xl object-cover" /> : srv.name.slice(0, 1).toUpperCase()}
                     </div>
                     <div className="min-w-0 flex-1">
@@ -129,7 +129,7 @@ export function ServerHubModal() {
 
         {tab === 'create' && (
           user?.isGuest ? (
-            <div className="rounded-panel border border-white/10 bg-raised/40 p-5 text-center">
+            <div className="rounded-panel border border-white/[0.07] bg-raised/40 p-5 text-center">
               <Lock className="mx-auto mb-3 h-8 w-8 text-amber-300" />
               <h3 className="text-base font-semibold text-ink">Guests can't create servers</h3>
               <p className="mx-auto mt-1.5 max-w-sm text-xs text-muted">Creating a server gives you persistent ownership, rooms, invite codes, and permanent memberships. all tied to a durable identity.</p>

@@ -25,14 +25,14 @@ const sizes = {
 };
 
 export function Avatar({
-  name, avatarUrl, accentColor = '#B6F23A', size = 'md', speaking, micMuted, deafened, isGuest, edge, ring = true, className,
+  name, avatarUrl, accentColor = '#3A9A6C', size = 'md', speaking, micMuted, deafened, isGuest, edge, ring = true, className,
 }: Props) {
   return (
     <div className={cn('relative inline-block shrink-0 rounded-full', speaking && 'speaking-ring', sizes[size], className)} title={name}>
       <div
         className={cn(
           'relative h-full w-full overflow-hidden rounded-full border-2 bg-raised',
-          ring ? 'border-white/15' : 'border-transparent',
+          ring ? 'border-white/[0.07]' : 'border-transparent',
           isGuest && 'border-dashed'
         )}
           style={{

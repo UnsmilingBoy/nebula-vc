@@ -132,18 +132,23 @@ export class LiveKitSession {
   }
 
   async connect(url: string, token: string, micEnabled: boolean, initialMeta?: ZoneMeta) {
-    // autoSubscribe false -> we explicitly subscribe ONLY audio tracks allowed by the hearing matrix.
-    await this.room.connect(url, token, { autoSubscribe: false });
+    // Never block app UI or room entry on microphone device/permission dialogs.
+    await Promise.race([
+      this.room.connect(url, token, { autoSubscribe: false }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Voice server timed out.')), 15_000)),
+    ]);
     if (initialMeta) {
-      try { await this.room.localParticipant.setMetadata(JSON.stringify(initialMeta)); } catch { /* non-fatal */ }
+      try { await Promise.race([this.room.localParticipant.setMetadata(JSON.stringify(initialMeta)), new Promise((r) => setTimeout(r, 2000))]); } catch { /* non-fatal */ }
     }
     this.applySubscriptions();
     if (micEnabled) {
-      try {
-        await this.room.localParticipant.setMicrophoneEnabled(true);
-      } catch {
-        this.cb.onError?.('Microphone permission was denied or no microphone is available. Listening-only.');
-      }
+      // Enable microphone in the background with a timeout so getUserMedia prompts cannot stall connection.
+      void Promise.race([
+        this.room.localParticipant.setMicrophoneEnabled(true),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('mic timeout')), 8000)),
+      ]).catch(() => {
+        this.cb.onLocalSpeaking?.(false);
+      });
     }
   }
 

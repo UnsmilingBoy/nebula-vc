@@ -64,6 +64,7 @@ export interface NebulaClient {
   addBotItem(roomId: string, url: string, kind?: 'audio' | 'video'): Promise<BotState>;
   botControl(roomId: string, action: 'play' | 'pause' | 'seek' | 'next' | 'remove' | 'clear' | 'play_item', opts?: { positionMs?: number; itemId?: string }): Promise<BotState>;
   voteSkip(roomId: string): Promise<BotState>;
+  getBotAudioUrl(roomId: string, itemId?: string, refresh?: boolean): Promise<{ url: string; sourceType: string; durationSeconds?: number }>;
   searchYouTube(query: string, opts?: { music?: boolean }): Promise<BotSearchResponse>;
 
   listDMs(): Promise<DMThread[]>;
