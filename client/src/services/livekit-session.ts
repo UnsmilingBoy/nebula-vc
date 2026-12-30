@@ -3,6 +3,17 @@ import {
   ConnectionState, type RemoteTrackPublication,
 } from 'livekit-client';
 import type { ZoneMeta } from './hearing';
+import { setSinkIdSafe } from './audio-devices';
+
+export interface LiveAudioSettings {
+  inputDeviceId?: string;
+  outputDeviceId?: string;
+  cameraDeviceId?: string;
+  echoCancellation?: boolean;
+  noiseSuppression?: boolean;
+  autoGainControl?: boolean;
+  voiceBitrate?: number;
+}
 
 export interface LiveKitCallbacks {
   onParticipantsChanged: () => void;
@@ -26,6 +37,9 @@ export class LiveKitSession {
   private shouldHearAudio: (p: RemoteParticipant) => boolean = () => true;
   private wantVideo = false;
   private version = 0;
+  private outputDeviceId = '';
+  private inputDeviceId = '';
+  private lastCaptureJson = '';
 
   constructor(private cb: LiveKitCallbacks) {
     this.room = new Room({
@@ -131,12 +145,79 @@ export class LiveKitSession {
     return this.version;
   }
 
+  /** Applies chosen input/output devices and processing toggles to options and live tracks. */
+  async applyAudioSettings(s: LiveAudioSettings) {
+    if (s.inputDeviceId !== undefined) this.inputDeviceId = s.inputDeviceId;
+    if (s.outputDeviceId !== undefined) this.outputDeviceId = s.outputDeviceId;
+
+    const cap = {
+      ...this.room.options.audioCaptureDefaults,
+      ...(this.inputDeviceId ? { deviceId: this.inputDeviceId } : {}),
+      ...(s.echoCancellation !== undefined ? { echoCancellation: s.echoCancellation } : {}),
+      ...(s.noiseSuppression !== undefined ? { noiseSuppression: s.noiseSuppression } : {}),
+      ...(s.autoGainControl !== undefined ? { autoGainControl: s.autoGainControl } : {}),
+    };
+    this.room.options.audioCaptureDefaults = cap;
+
+    if (s.voiceBitrate && s.voiceBitrate > 0) {
+      this.room.options.publishDefaults = {
+        ...this.room.options.publishDefaults,
+        audioPreset: { maxBitrate: s.voiceBitrate * 1000, priority: 'high' },
+      };
+    }
+
+    if (s.outputDeviceId !== undefined) {
+      try {
+        await this.room.switchActiveDevice('audiooutput', this.outputDeviceId || 'default', false);
+      } catch { /* browser may restrict sink switching */ }
+      for (const entry of this.attachedAudio.values()) {
+        await setSinkIdSafe(entry.el, this.outputDeviceId || 'default');
+      }
+    }
+
+    if (s.inputDeviceId !== undefined) {
+      try {
+        await this.room.switchActiveDevice('audioinput', this.inputDeviceId || 'default', false);
+      } catch { /* keep previous device */ }
+    }
+
+    if (s.cameraDeviceId) {
+      try { await this.room.switchActiveDevice('videoinput', s.cameraDeviceId, false); } catch { /* non-fatal */ }
+    }
+
+    // Restart microphone track only when processing flags actually changed while connected.
+    if (this.room.state === ConnectionState.Connected) {
+      const capJson = JSON.stringify({ ec: cap.echoCancellation, ns: cap.noiseSuppression, agc: cap.autoGainControl });
+      const changed = this.lastCaptureJson !== '' && this.lastCaptureJson !== capJson;
+      this.lastCaptureJson = capJson;
+      if (changed && this.inputDeviceId) {
+        try {
+          const pub = this.room.localParticipant.getTrackPublication(Track.Source.Microphone);
+          if (pub?.audioTrack && !pub.audioTrack.isMuted) {
+            await pub.audioTrack.restartTrack({
+              deviceId: this.inputDeviceId,
+              echoCancellation: cap.echoCancellation,
+              noiseSuppression: cap.noiseSuppression,
+              autoGainControl: cap.autoGainControl,
+              channelCount: 1,
+            });
+          }
+        } catch { /* non-fatal */ }
+      }
+    } else {
+      this.lastCaptureJson = JSON.stringify({ ec: cap.echoCancellation, ns: cap.noiseSuppression, agc: cap.autoGainControl });
+    }
+  }
+
   async connect(url: string, token: string, micEnabled: boolean, initialMeta?: ZoneMeta) {
     // Never block app UI or room entry on microphone device/permission dialogs.
     await Promise.race([
       this.room.connect(url, token, { autoSubscribe: false }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('Voice server timed out.')), 15_000)),
     ]);
+    if (this.outputDeviceId) {
+      try { await this.room.switchActiveDevice('audiooutput', this.outputDeviceId, false); } catch { /* ignore */ }
+    }
     if (initialMeta) {
       try { await Promise.race([this.room.localParticipant.setMetadata(JSON.stringify(initialMeta)), new Promise((r) => setTimeout(r, 2000))]); } catch { /* non-fatal */ }
     }
@@ -191,6 +272,7 @@ export class LiveKitSession {
     const el = track.attach();
     el.autoplay = true;
     this.audioContainer.appendChild(el);
+    if (this.outputDeviceId) void setSinkIdSafe(el, this.outputDeviceId);
     this.attachedAudio.set(key, { el, track, identity: participant.identity });
     this.syncVolumes();
   }
@@ -200,8 +282,20 @@ export class LiveKitSession {
       const p = this.room.remoteParticipants.get(entry.identity);
       const allowed = p ? this.shouldHearAudio(p) : false;
       const meta = this.audioMetaResolver(entry.identity);
-      entry.el.muted = !allowed || meta.muted || meta.deafened;
-      entry.el.volume = Math.max(0, Math.min(1, meta.volume));
+      const rawVol = Number.isFinite(meta.volume) ? meta.volume : 1;
+      const muted = !allowed || meta.muted || meta.deafened || rawVol <= 0.001;
+      const targetVol = muted ? 0 : Math.max(0, Math.min(2, rawVol));
+      entry.el.muted = muted;
+      // LiveKit uses WebAudio gain when audioContext exists (supports >1 gain and mutes
+      // via gainNode). Fall back to clamped HTMLMediaElement volume when it doesn't.
+      try {
+        entry.track.setVolume(targetVol);
+      } catch {
+        try { entry.el.volume = Math.min(1, targetVol); } catch { /* ignore */ }
+      }
+      if (targetVol <= 1) {
+        try { entry.el.volume = targetVol; } catch { /* ignore */ }
+      }
     }
   }
 

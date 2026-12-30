@@ -265,6 +265,34 @@ func TestFullStackIntegration(t *testing.T) {
 		t.Fatalf("Bob DM call token failed: %d", code)
 	}
 
+	// Friend system: mutual add, list both sides, self-add rejected, symmetric remove.
+	code, meRes := call("GET", "/api/v1/me", atok, nil)
+	if code != 200 {
+		t.Fatalf("GET /me failed: %d", code)
+	}
+	aliceID := meRes["user"].(map[string]any)["id"].(string)
+	code, addFriends := call("POST", "/api/v1/friends", atok, map[string]any{"username": "bob_dev"})
+	if code != 200 {
+		t.Fatalf("add friend failed: %d %v", code, addFriends)
+	}
+	if items, ok := addFriends["items"].([]any); !ok || len(items) != 1 {
+		t.Fatalf("expected 1 friend after add, got %v", addFriends)
+	}
+	code, bobFriends := call("GET", "/api/v1/friends", btok, nil)
+	if code != 200 || len(bobFriends["items"].([]any)) != 1 {
+		t.Fatalf("mutual friend should appear for Bob too: %d %v", code, bobFriends)
+	}
+	if code, _ := call("POST", "/api/v1/friends", atok, map[string]any{"userId": aliceID}); code != 400 && code != 422 {
+		t.Fatalf("self-add friend should return 400/422, got %d", code)
+	}
+	if code, _ := call("DELETE", "/api/v1/friends/"+aliceID, btok, nil); code != 200 {
+		t.Fatalf("remove friend failed: %d", code)
+	}
+	_, afterRemoveA := call("GET", "/api/v1/friends", atok, nil)
+	if len(afterRemoveA["items"].([]any)) != 0 {
+		t.Fatalf("expected Alice's friend list empty after mutual remove, got %v", afterRemoveA)
+	}
+
 	// WebSocket subscribe + Redis pubsub cross-connection delivery
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
 	bobWS, _, err := websocket.DefaultDialer.Dial(wsURL, nil) // use subprotocol header via custom dialer below

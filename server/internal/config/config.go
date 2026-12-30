@@ -32,6 +32,7 @@ type Config struct {
 	SeedDemoData       bool
 	SeedAdminUsername  string
 	SeedAdminPassword  string
+	SuperuserUsernames []string
 }
 
 func Load() (Config, error) {
@@ -59,10 +60,14 @@ func Load() (Config, error) {
 			// Desktop (Wails) and local dev origins are always allowed; browsers cannot spoof Origin headers.
 			[]string{"http://wails.localhost", "https://wails.localhost", "wails://wails", "app://wails", "http://localhost:34115", "http://localhost:1420", "http://localhost:5173"},
 		),
-		UploadDir:          getEnv("UPLOAD_DIR", "./data/uploads"),
-		SeedDemoData:       getEnv("SEED_DEFAULT_SERVER", "true") == "true",
-		SeedAdminUsername:  os.Getenv("SEED_ADMIN_USERNAME"),
-		SeedAdminPassword:  os.Getenv("SEED_ADMIN_PASSWORD"),
+		UploadDir:         getEnv("UPLOAD_DIR", "./data/uploads"),
+		SeedDemoData:      getEnv("SEED_DEFAULT_SERVER", "true") == "true",
+		SeedAdminUsername: os.Getenv("SEED_ADMIN_USERNAME"),
+		SeedAdminPassword: os.Getenv("SEED_ADMIN_PASSWORD"),
+		SuperuserUsernames: mergeOrigins(
+			splitCSV(os.Getenv("SUPERUSER_USERNAMES")),
+			splitCSV(strings.ToLower(strings.TrimSpace(os.Getenv("SUPERUSER_USERNAME")))),
+		),
 	}
 
 	var missing []string

@@ -14,10 +14,10 @@ export function ConnectionGate() {
   const host = DEFAULT_SERVER_ORIGIN.replace(/^https?:\/\//, '');
 
   return (
-    <div className="flex min-h-[100dvh] w-full items-center justify-center bg-bg p-4 text-ink">
+    <div className="flex h-full min-h-0 flex-1 w-full items-center justify-center bg-bg p-4 text-ink">
       <div className="w-full max-w-[400px] rounded-panel border border-white/[0.07] bg-surface p-7 shadow-float text-center">
-        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center">
-          <PlanetArt name="Neptune" size={52} />
+        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center">
+          <img src="/appicon.png" alt="Nebula" className="h-16 w-16 rounded-2xl shadow-glow" />
         </div>
         <h1 className="text-lg font-semibold tracking-tight">Nebula</h1>
         <p className="mt-1 text-xs text-muted">Official server: <span className="font-mono text-ink">{host}</span></p>

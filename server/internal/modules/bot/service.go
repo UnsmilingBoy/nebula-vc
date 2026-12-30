@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,11 +18,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 	"nebula/server/internal/platform/apperror"
 	"nebula/server/internal/realtime"
 )
@@ -51,16 +54,27 @@ type State struct {
 	SkipVotes   int    `json:"skipVotes"`
 	SkipNeeded  int    `json:"skipNeeded"`
 	UpdatedAt   int64  `json:"updatedAt"`
+	RepeatMode  string `json:"repeatMode"` // off | all | one
+	Shuffle     bool   `json:"shuffle"`
 }
 
 type Service struct {
-	pool     *pgxpool.Pool
-	rdb      *redis.Client
-	presence *realtime.PresenceStore
-	bus      *realtime.Bus
-	http     *http.Client
-	ytAPIKey string
-	ytSem    chan struct{}
+	pool              *pgxpool.Pool
+	rdb               *redis.Client
+	presence          *realtime.PresenceStore
+	bus               *realtime.Bus
+	http              *http.Client
+	ytAPIKey          string
+	ytSem             chan struct{}
+	streamSecret      string
+	streamClient      *http.Client
+	streamClientOnce  sync.Once
+	audioResolveGroup singleflight.Group
+	mp3InitOnce       sync.Once
+	mp3Mu             sync.Mutex
+	mp3Jobs           map[string]*mp3Job
+	mp3CacheDir       string
+	mp3Sem            chan struct{}
 }
 
 func NewService(pool *pgxpool.Pool, rdb *redis.Client, presence *realtime.PresenceStore, bus *realtime.Bus, ytAPIKey string) *Service {
@@ -109,12 +123,17 @@ func scanItem(row interface{ Scan(...any) error }) (Item, error) {
 }
 
 func (s *Service) GetState(ctx context.Context, roomID string) (State, error) {
-	st := State{RoomID: roomID, Queue: []Item{}, UpdatedAt: time.Now().UnixMilli()}
+	return s.getState(ctx, roomID, true)
+}
+
+func (s *Service) getState(ctx context.Context, roomID string, allowAutoAdvance bool) (State, error) {
+	st := State{RoomID: roomID, Queue: []Item{}, UpdatedAt: time.Now().UnixMilli(), RepeatMode: "off"}
 	var currentID *string
 	var isPlaying bool
 	var posMs int64
 	var startedAt *time.Time
-	err := s.pool.QueryRow(ctx, `SELECT current_item_id::text, is_playing, position_ms, started_at FROM room_bot_state WHERE room_id=$1`, roomID).Scan(&currentID, &isPlaying, &posMs, &startedAt)
+	err := s.pool.QueryRow(ctx, `SELECT current_item_id::text, is_playing, position_ms, started_at, COALESCE(repeat_mode,'off'), COALESCE(shuffle,FALSE) FROM room_bot_state WHERE room_id=$1`, roomID).
+		Scan(&currentID, &isPlaying, &posMs, &startedAt, &st.RepeatMode, &st.Shuffle)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return State{}, err
 	}
@@ -131,24 +150,45 @@ func (s *Service) GetState(ctx context.Context, roomID string) (State, error) {
 			st.IsPlaying = false
 		}
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+itemCols+` FROM bot_items WHERE room_id=$1 ORDER BY position ASC LIMIT 100`, roomID)
+	played := s.getPlayedSet(ctx, roomID)
+	rows, err := s.pool.Query(ctx, `SELECT `+itemCols+` FROM bot_items WHERE room_id=$1 ORDER BY position ASC LIMIT 300`, roomID)
 	if err != nil {
 		return State{}, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		it, err := scanItem(rows)
 		if err != nil {
+			rows.Close()
 			return State{}, err
 		}
-		if st.CurrentItem == nil || it.ID != st.CurrentItem.ID {
+		if (st.CurrentItem == nil || it.ID != st.CurrentItem.ID) && !played[it.ID] {
 			st.Queue = append(st.Queue, it)
 		}
 	}
-	votes, _ := s.rdb.SCard(ctx, votesKey(roomID)).Result()
-	listeners, _ := s.presence.List(ctx, roomID)
+	rows.Close()
+	if len(st.Queue) > 100 {
+		st.Queue = st.Queue[:100]
+	}
+
+	// Self-healing auto-advance: if a track ran past its duration (e.g. all listeners
+	// backgrounded their tabs), advance the shared room clock so music never stalls.
+	if allowAutoAdvance && st.IsPlaying && st.CurrentItem != nil && st.CurrentItem.DurationSeconds > 0 {
+		if st.PositionMs > int64(st.CurrentItem.DurationSeconds)*1000+8000 {
+			return s.advanceMode(ctx, roomID, advanceOptions{Natural: true, ExpectedItemID: st.CurrentItem.ID})
+		}
+	}
+
+	var votes int64
+	if s.rdb != nil {
+		votes, _ = s.rdb.SCard(ctx, votesKey(roomID)).Result()
+	}
+	listenerCount := 0
+	if s.presence != nil {
+		list, _ := s.presence.List(ctx, roomID)
+		listenerCount = len(list)
+	}
 	st.SkipVotes = int(votes)
-	st.SkipNeeded = majority(len(listeners))
+	st.SkipNeeded = majority(listenerCount)
 	return st, nil
 }
 
@@ -182,13 +222,31 @@ func (s *Service) publish(ctx context.Context, roomID string) (State, error) {
 	}
 	signal["isPlaying"] = st.IsPlaying
 	signal["positionMs"] = st.PositionMs
-	if b, err := json.Marshal(signal); err == nil {
-		_ = s.rdb.Publish(ctx, mediaControlChannel, b).Err()
+	if s.rdb != nil {
+		if b, err := json.Marshal(signal); err == nil {
+			_ = s.rdb.Publish(ctx, mediaControlChannel, b).Err()
+		}
+	}
+	// Warm the MP3 cache for the current track and the next queued track in background
+	// so tracks start fast and transitions to next are gapless.
+	if st.CurrentItem != nil && st.CurrentItem.SourceType == "youtube" {
+		s.EnsureMP3Async(st.CurrentItem.SourceID)
+	}
+	if len(st.Queue) > 0 && st.Queue[0].SourceType == "youtube" {
+		s.EnsureMP3Async(st.Queue[0].SourceID)
 	}
 	return st, nil
 }
 
-func (s *Service) AddItem(ctx context.Context, roomID, userID, userDisplayName, rawURL, explicitKind string) (State, error) {
+type AddItemOptions struct {
+	PlayNext bool
+}
+
+func (s *Service) AddItem(ctx context.Context, roomID, userID, userDisplayName, rawURL, explicitKind string, opts ...AddItemOptions) (State, error) {
+	var playNext bool
+	if len(opts) > 0 {
+		playNext = opts[0].PlayNext
+	}
 	rawURL = strings.TrimSpace(rawURL)
 	if len(rawURL) > 2048 || rawURL == "" {
 		return State{}, apperror.ErrValidation("Provide a YouTube link, video ID, or direct media stream URL.")
@@ -209,7 +267,7 @@ func (s *Service) AddItem(ctx context.Context, roomID, userID, userDisplayName, 
 	if ytID := ExtractYouTubeID(rawURL); ytID != "" {
 		item.SourceType = "youtube"
 		item.SourceID = ytID
-		item.Kind = "video"
+		item.Kind = "audio"
 		item.ThumbnailURL = "https://i.ytimg.com/vi/" + ytID + "/hqdefault.jpg"
 		item.Title = s.fetchYouTubeTitle(ctx, ytID)
 		item.DurationSeconds = s.fetchYouTubeDuration(ctx, ytID)
@@ -244,20 +302,33 @@ func (s *Service) AddItem(ctx context.Context, roomID, userID, userDisplayName, 
 	defer tx.Rollback(ctx)
 	var newID string
 	var pos int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(position),0)+1 FROM bot_items WHERE room_id=$1`, roomID).Scan(&pos); err != nil {
+	if playNext {
+		err = tx.QueryRow(ctx, `SELECT COALESCE(MIN(position), 1) - 1 FROM bot_items WHERE room_id=$1 AND id <> COALESCE((SELECT current_item_id FROM room_bot_state WHERE room_id=$1), '00000000-0000-0000-0000-000000000000'::uuid)`, roomID).Scan(&pos)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT COALESCE(MAX(position),0)+1 FROM bot_items WHERE room_id=$1`, roomID).Scan(&pos)
+	}
+	if err != nil {
 		return State{}, err
 	}
 	if err := tx.QueryRow(ctx, `INSERT INTO bot_items(room_id, source_type, source_id, title, thumbnail_url, kind, added_by, added_by_name, position) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
 		roomID, item.SourceType, item.SourceID, item.Title, item.ThumbnailURL, item.Kind, userID, item.AddedByName, pos).Scan(&newID); err != nil {
 		return State{}, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO room_bot_state(room_id, current_item_id, is_playing, position_ms, started_at, updated_at) VALUES($1,$2,TRUE,0,NOW(),NOW()) ON CONFLICT (room_id) DO UPDATE SET current_item_id = COALESCE(room_bot_state.current_item_id, EXCLUDED.current_item_id)`, roomID, newID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO room_bot_state(room_id, current_item_id, is_playing, position_ms, started_at, updated_at) VALUES($1,$2,TRUE,0,NOW(),NOW())
+		ON CONFLICT (room_id) DO UPDATE SET
+			current_item_id = COALESCE(room_bot_state.current_item_id, EXCLUDED.current_item_id),
+			is_playing = CASE WHEN room_bot_state.current_item_id IS NULL THEN TRUE ELSE room_bot_state.is_playing END,
+			position_ms = CASE WHEN room_bot_state.current_item_id IS NULL THEN 0 ELSE room_bot_state.position_ms END,
+			started_at = CASE WHEN room_bot_state.current_item_id IS NULL THEN NOW() ELSE room_bot_state.started_at END,
+			updated_at = NOW()`, roomID, newID); err != nil {
 		return State{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return State{}, err
 	}
-	s.rdb.Del(ctx, votesKey(roomID))
+	if s.rdb != nil {
+		s.rdb.Del(ctx, votesKey(roomID))
+	}
 	return s.publish(ctx, roomID)
 }
 
@@ -310,92 +381,6 @@ func (s *Service) fetchYouTubeDuration(ctx context.Context, id string) int {
 		return parseISODuration(out.Items[0].ContentDetails.Duration)
 	}
 	return 0
-}
-
-func (s *Service) Control(ctx context.Context, roomID, userID, action, itemID string, positionMs int64) (State, error) {
-	if positionMs < 0 {
-		positionMs = 0
-	}
-	switch action {
-	case "play", "pause":
-		st, err := s.GetState(ctx, roomID)
-		if err != nil {
-			return State{}, err
-		}
-		if st.CurrentItem == nil {
-			return State{}, apperror.ErrValidation("The queue is empty.")
-		}
-		if action == "play" {
-			_, err = s.pool.Exec(ctx, `UPDATE room_bot_state SET is_playing=TRUE, started_at=NOW(), updated_at=NOW() WHERE room_id=$1`, roomID)
-		} else {
-			_, err = s.pool.Exec(ctx, `UPDATE room_bot_state SET is_playing=FALSE, position_ms=$2, started_at=NULL, updated_at=NOW() WHERE room_id=$1`, roomID, st.PositionMs)
-		}
-		if err != nil {
-			return State{}, err
-		}
-	case "seek":
-		_, err := s.pool.Exec(ctx, `UPDATE room_bot_state SET position_ms=$2, started_at=CASE WHEN is_playing THEN NOW() ELSE NULL END, updated_at=NOW() WHERE room_id=$1`, roomID, positionMs)
-		if err != nil {
-			return State{}, err
-		}
-	case "next", "skip":
-		return s.advance(ctx, roomID)
-	case "play_item":
-		if itemID == "" {
-			return State{}, apperror.ErrValidation("Missing item ID.")
-		}
-		res, err := s.pool.Exec(ctx, `UPDATE room_bot_state SET current_item_id=$2, is_playing=TRUE, position_ms=0, started_at=NOW(), updated_at=NOW() WHERE room_id=$1 AND EXISTS(SELECT 1 FROM bot_items WHERE id=$2 AND room_id=$1)`, roomID, itemID)
-		if err != nil || res.RowsAffected() == 0 {
-			return State{}, apperror.ErrValidation("Track is not in this room's queue.")
-		}
-		s.rdb.Del(ctx, votesKey(roomID))
-	case "remove":
-		if itemID == "" {
-			return State{}, apperror.ErrValidation("Missing item ID.")
-		}
-		st, err := s.GetState(ctx, roomID)
-		if err != nil {
-			return State{}, err
-		}
-		if st.CurrentItem != nil && st.CurrentItem.ID == itemID {
-			return s.advance(ctx, roomID)
-		}
-		if _, err := s.pool.Exec(ctx, `DELETE FROM bot_items WHERE id=$1 AND room_id=$2`, itemID, roomID); err != nil {
-			return State{}, err
-		}
-	case "clear":
-		_, err := s.pool.Exec(ctx, `DELETE FROM bot_items WHERE room_id=$1 AND id NOT IN (SELECT current_item_id FROM room_bot_state WHERE room_id=$1 AND current_item_id IS NOT NULL)`, roomID)
-		if err != nil {
-			return State{}, err
-		}
-	default:
-		return State{}, apperror.ErrValidation("Unknown bot action.")
-	}
-	return s.publish(ctx, roomID)
-}
-
-func (s *Service) advance(ctx context.Context, roomID string) (State, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return State{}, err
-	}
-	defer tx.Rollback(ctx)
-	var oldCurrent *string
-	_ = tx.QueryRow(ctx, `SELECT current_item_id::text FROM room_bot_state WHERE room_id=$1 FOR UPDATE`, roomID).Scan(&oldCurrent)
-	if oldCurrent != nil {
-		_, _ = tx.Exec(ctx, `DELETE FROM bot_items WHERE id=$1 AND room_id=$2`, *oldCurrent, roomID)
-	}
-	var nextID *string
-	_ = tx.QueryRow(ctx, `SELECT id::text FROM bot_items WHERE room_id=$1 ORDER BY position ASC LIMIT 1`, roomID).Scan(&nextID)
-	isPlaying := nextID != nil
-	if _, err := tx.Exec(ctx, `INSERT INTO room_bot_state(room_id, current_item_id, is_playing, position_ms, started_at, updated_at) VALUES($1,$2,$3,0,CASE WHEN $3 THEN NOW() ELSE NULL END,NOW()) ON CONFLICT (room_id) DO UPDATE SET current_item_id=EXCLUDED.current_item_id, is_playing=EXCLUDED.is_playing, position_ms=0, started_at=EXCLUDED.started_at, updated_at=NOW()`, roomID, nextID, isPlaying); err != nil {
-		return State{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return State{}, err
-	}
-	s.rdb.Del(ctx, votesKey(roomID))
-	return s.publish(ctx, roomID)
 }
 
 func (s *Service) VoteSkip(ctx context.Context, roomID, userID string) (State, error) {
@@ -641,46 +626,22 @@ func (s *Service) GetAudioURL(ctx context.Context, roomID string, itemID string,
 		return AudioURLResponse{URL: item.SourceID, SourceType: "direct", DurationSeconds: item.DurationSeconds}, nil
 	}
 	videoID := strings.TrimSpace(item.SourceID)
-	if !regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`).MatchString(videoID) {
+	if !ytIDRe.MatchString(videoID) {
 		return AudioURLResponse{}, apperror.New(400, "BAD_VIDEO_ID", "Invalid YouTube video ID.")
 	}
-	cacheKey := "nebula:ytaudio:" + videoID
-	if !force && s.rdb != nil {
-		if cached, err := s.rdb.Get(ctx, cacheKey).Result(); err == nil && cached != "" {
-			return AudioURLResponse{URL: cached, SourceType: "youtube-audio", DurationSeconds: item.DurationSeconds}, nil
-		}
+	// Kick off server-side MP3 conversion (or warm from disk cache) in the background.
+	// <audio> streams from StreamProxyPath, which waits for conversion then serves
+	// audio/mpeg with full Range seek support. No YouTube iframe is ever used.
+	if force {
+		s.EnsureMP3Force(videoID)
+	} else {
+		s.EnsureMP3Async(videoID)
 	}
-
-	resolve := func(extraArgs ...string) (string, error) {
-		args := []string{"-f", "bestaudio[ext=webm]/bestaudio/best", "--no-playlist", "-g"}
-		args = append(args, extraArgs...)
-		args = append(args, "https://www.youtube.com/watch?v="+videoID)
-		out, runErr := s.runYTDLP(ctx, 30*time.Second, args...)
-		if runErr != nil {
-			return "", runErr
-		}
-		for _, line := range strings.Split(string(out), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "https://") || strings.HasPrefix(line, "http://") {
-				return line, nil
-			}
-		}
-		return "", fmt.Errorf("no stream URL returned")
-	}
-
-	audioURL, resolveErr := resolve()
-	if resolveErr != nil {
-		slog.Warn("yt-dlp default audio resolve failed, retrying with alternate clients", "video", videoID, "error", resolveErr)
-		audioURL, resolveErr = resolve("--extractor-args", "youtube:player_client=android,mweb")
-	}
-	if resolveErr != nil {
-		slog.Error("yt-dlp audio resolve failed", "video", videoID, "error", resolveErr)
-		return AudioURLResponse{}, apperror.Wrap(resolveErr, 502, "AUDIO_RESOLVE_FAILED", "Could not load audio for this YouTube track right now. Try another track or a direct mp3 link.")
-	}
-	if s.rdb != nil {
-		_ = s.rdb.Set(ctx, cacheKey, audioURL, 2*time.Hour).Err()
-	}
-	return AudioURLResponse{URL: audioURL, SourceType: "youtube-audio", DurationSeconds: item.DurationSeconds}, nil
+	return AudioURLResponse{
+		URL:             s.StreamProxyPath(roomID, item.ID),
+		SourceType:      "mp3",
+		DurationSeconds: item.DurationSeconds,
+	}, nil
 }
 
 func minInt(a, b int) int {
@@ -694,6 +655,7 @@ func minInt(a, b int) int {
 func newIPv4HTTPClient(timeout time.Duration) *http.Client {
 	d := &net.Dialer{Timeout: 8 * time.Second}
 	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return d.DialContext(ctx, "tcp4", addr)
 		},
@@ -703,15 +665,18 @@ func newIPv4HTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, Transport: tr}
 }
 
-func caBundleArgs() []string {
+// caEnv returns environment variables for CA trust. NEVER pass --ca-certificates to
+// yt-dlp: it is a curl flag that yt-dlp does not support (exits with status 2 before
+// contacting YouTube). Python ssl honors SSL_CERT_FILE and curl_cffi honors CURL_CA_BUNDLE.
+func caEnv() []string {
 	p := strings.TrimSpace(os.Getenv("SSL_CERT_FILE"))
 	if p == "" {
 		p = "/etc/ssl/certs/ca-certificates.crt"
 	}
-	if _, err := os.Stat(p); err == nil {
-		return []string{"--ca-certificates", p}
+	if _, err := os.Stat(p); err != nil {
+		return nil
 	}
-	return nil
+	return []string{"SSL_CERT_FILE=" + p, "CURL_CA_BUNDLE=" + p}
 }
 
 func (s *Service) runYTDLP(parentCtx context.Context, timeout time.Duration, args ...string) ([]byte, error) {
@@ -723,25 +688,32 @@ func (s *Service) runYTDLP(parentCtx context.Context, timeout time.Duration, arg
 			return nil, parentCtx.Err()
 		}
 	}
-	fullArgs := append([]string{"--no-cache-dir", "--no-warnings", "--socket-timeout", "12"}, caBundleArgs()...)
+	fullArgs := append([]string{"--no-cache-dir", "--no-warnings", "--socket-timeout", "12"})
 	fullArgs = append(fullArgs, "--force-ipv4")
 	fullArgs = append(fullArgs, args...)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
-	ytPath := strings.TrimSpace(os.Getenv("YT_DLP_PATH"))
+	ytPath := findBinary("YT_DLP_PATH", "yt-dlp")
 	if ytPath == "" {
 		ytPath = "yt-dlp"
 	}
 	cmd := exec.CommandContext(ctx, ytPath, fullArgs...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if len(msg) > 300 {
-			msg = msg[len(msg)-300:]
-		}
-		return nil, fmt.Errorf("yt-dlp error: %w (%s)", err, msg)
+	if env := caEnv(); len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
 	}
-	return out, nil
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 600 {
+			msg = msg[len(msg)-600:]
+		}
+		// Return partial stdout anyway so callers can salvage valid stream URLs.
+		return stdout.Bytes(), fmt.Errorf("yt-dlp error: %w (%s)", err, msg)
+	}
+	return stdout.Bytes(), nil
 }
 
 // ytDlpSearch searches YouTube without an API key or quota using yt-dlp flat-playlist search.

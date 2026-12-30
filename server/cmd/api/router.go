@@ -20,6 +20,7 @@ import (
 	"nebula/server/internal/modules/bot"
 	"nebula/server/internal/modules/chat"
 	"nebula/server/internal/modules/dm"
+	"nebula/server/internal/modules/friends"
 	"nebula/server/internal/modules/media"
 	"nebula/server/internal/modules/rooms"
 	"nebula/server/internal/modules/servers"
@@ -53,12 +54,40 @@ func buildRouter(d routerDeps) http.Handler {
 			logger.Warn("seed admin failed", "error", err)
 		}
 	}
+	// Bootstrap instance superuser(s): explicit SUPERUSER_USERNAMES + SEED_ADMIN_USERNAME are always
+	// promoted. When none are configured, the earliest registered account becomes superuser if no
+	// superuser exists yet.
+	superNames := append([]string{}, cfg.SuperuserUsernames...)
+	if cfg.SeedAdminUsername != "" {
+		superNames = append(superNames, cfg.SeedAdminUsername)
+	}
+	cleanNames := make([]string, 0, len(superNames))
+	for _, n := range superNames {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if n != "" {
+			cleanNames = append(cleanNames, n)
+		}
+	}
+	if len(cleanNames) > 0 {
+		if _, err := pool.Exec(ctx, `UPDATE users SET is_superuser=TRUE WHERE is_guest=FALSE AND lower(username::text) = ANY($1::text[])`, cleanNames); err != nil {
+			logger.Warn("promote configured superusers failed", "error", err)
+		}
+	}
+	// The system seed account is never a human superuser; always clear any legacy flag on it.
+	_, _ = pool.Exec(ctx, `UPDATE users SET is_superuser=FALSE WHERE username='nebula_system'`)
+	if len(cleanNames) == 0 {
+		var hasSuper bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE is_superuser=TRUE AND is_guest=FALSE AND username <> 'nebula_system')`).Scan(&hasSuper); err == nil && !hasSuper {
+			_, _ = pool.Exec(ctx, `UPDATE users SET is_superuser=TRUE WHERE id=(SELECT id FROM users WHERE is_guest=FALSE AND password_hash IS NOT NULL AND username <> 'nebula_system' ORDER BY created_at ASC LIMIT 1)`)
+		}
+	}
 
 	presence := realtime.NewPresenceStore(rdb)
 	roomsSvc := rooms.NewService(pool, rdb, presence, cfg)
 	chatSvc := chat.NewService(pool, nil) // bus attached below
 	dmSvc := dm.NewService(pool, chatSvc, cfg, nil)
 	botSvc := bot.NewService(pool, rdb, presence, nil, cfg.YouTubeAPIKey)
+	botSvc.SetStreamSecret(cfg.JWTSecret)
 
 	hub := realtime.NewHub(cfg.JWTSecret, cfg.CORSAllowedOrigins, presence, roomsSvc.CanAccess, dmSvc.CanAccess, logger)
 	bus := realtime.NewBus(rdb, hub, logger)
@@ -66,6 +95,9 @@ func buildRouter(d routerDeps) http.Handler {
 	chatSvc.SetBus(bus)
 	dmSvc.SetBus(bus)
 	botSvc.SetBus(bus)
+	friendsSvc := friends.NewService(pool, presence)
+	friendsSvc.SetBus(bus)
+	friendsH := friends.NewHandler(friendsSvc)
 	go bus.Run(d.ctx)
 
 	usersSvc := users.NewService(users.NewRepository(pool))
@@ -74,6 +106,7 @@ func buildRouter(d routerDeps) http.Handler {
 	authH := auth.NewHandler(authSvc, cfg)
 	usersH := users.NewHandler(usersSvc)
 	serversH := servers.NewHandler(serversSvc)
+	serversSvc.SetBus(bus)
 	roomsH := rooms.NewHandler(roomsSvc, pool)
 	chatH := chat.NewHandler(chatSvc, roomsSvc, rdb)
 	dmH := dm.NewHandler(dmSvc, chatSvc, pool)
@@ -92,8 +125,8 @@ func buildRouter(d routerDeps) http.Handler {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.CORSAllowedOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID"},
-		ExposedHeaders:   []string{"X-Request-ID"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID", "Range", "If-Range"},
+		ExposedHeaders:   []string{"X-Request-ID", "Content-Range", "Accept-Ranges", "Content-Length"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -125,6 +158,17 @@ func buildRouter(d routerDeps) http.Handler {
 		r.With(middleware.RateLimit(rdb, 40, time.Minute)).Post("/auth/refresh", authH.Refresh)
 		r.Post("/auth/logout", authH.Logout)
 
+		// Signed-ticket audio stream proxy (used by <audio> which cannot send Bearer headers).
+		// No request Timeout middleware so full tracks can stream uninterrupted.
+		r.Get("/rooms/{id}/bot/audio-stream", botH.StreamAudio)
+
+		// Audio URL resolution may run yt-dlp + JS challenge solving: allow up to 80s.
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Auth(cfg.JWTSecret))
+			r.Use(chimiddleware.Timeout(80 * time.Second))
+			r.Get("/rooms/{id}/bot/audio-url", botH.AudioURL)
+		})
+
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Auth(cfg.JWTSecret))
 			r.Use(chimiddleware.Timeout(30 * time.Second))
@@ -144,7 +188,19 @@ func buildRouter(d routerDeps) http.Handler {
 			r.Post("/servers/{id}/leave", serversH.Leave)
 			r.Get("/servers/{id}/members", serversH.Members)
 			r.Get("/servers/{id}/rooms", roomsH.ListByServer)
-			r.Post("/servers/{id}/rooms", roomsH.CreateForServer)
+			r.With(middleware.RequireRegistered).Post("/servers/{id}/rooms", roomsH.CreateForServer)
+
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.RequireRegistered)
+				r.Patch("/servers/{id}", serversH.Update)
+				r.Patch("/servers/{id}/members/{userId}/role", serversH.SetRole)
+				r.Post("/servers/{id}/roles", serversH.AssignRole)
+				r.Delete("/servers/{id}/members/{userId}", serversH.KickMember)
+				r.Post("/admin/superuser", serversH.SetSuperuser)
+				r.Get("/admin/superusers", serversH.Superusers)
+				r.Get("/admin/servers", serversH.AllServers)
+				r.Delete("/rooms/{id}", roomsH.Delete)
+			})
 
 			r.Get("/rooms/{id}", roomsH.Get)
 			r.Post("/rooms/{id}/token", roomsH.Token)
@@ -152,16 +208,19 @@ func buildRouter(d routerDeps) http.Handler {
 			r.Post("/rooms/{id}/messages", chatH.PostRoomMessage)
 
 			r.Get("/rooms/{id}/bot", botH.State)
-			r.Get("/rooms/{id}/bot/audio-url", botH.AudioURL)
 			r.Post("/rooms/{id}/bot/items", botH.Add)
 			r.Post("/rooms/{id}/bot/control", botH.Control)
 			r.Post("/rooms/{id}/bot/vote-skip", botH.VoteSkip)
+			r.Get("/rooms/{id}/bot/mp3-status", botH.MP3Status)
 			r.Get("/youtube/search", botH.YouTubeSearch)
 
 			r.With(middleware.RequireRegistered).Post("/uploads/avatar", mediaH.UploadAvatar)
 
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.RequireRegistered)
+				r.Get("/friends", friendsH.List)
+				r.Post("/friends", friendsH.Add)
+				r.Delete("/friends/{userId}", friendsH.Remove)
 				r.Get("/dm", dmH.List)
 				r.Post("/dm", dmH.Open)
 				r.Get("/dm/{id}/messages", dmH.Messages)

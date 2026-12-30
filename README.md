@@ -34,12 +34,14 @@ Creating a new planet (`New planet` or `POST /servers/{id}/rooms` with `moonName
 - Switching between a planet's surface and its moons **reuses the same LiveKit SFU connection** (zero reconnects): the client updates `localParticipant.setMetadata({ zoneId, parentPlanetId, zoneKind })` and re-evaluates remote audio track subscriptions on `ParticipantMetadataChanged`. Every zone has its own text chat and bot queue, while sharing the parent planet's SFU room.
 - Switch via the **zone switcher bar** above the map (`Jupiter surface | Io | Europa | Ganymede`), the nested planet/moon list on the left, clicking moons on the orbit rings, or **dragging your avatar** onto a moon or planet.
 
-## Music Finder (low-bandwidth design)
+## MP3 Music Player (YouTube -> MP3, zero video / zero iframes)
 
-- **Video player is OFF by default.** No `YT.Player` or YouTube iframe is mounted at all in audio-only mode (`iframe count = 0`), downloading **0 MB of YouTube video data**.
-- **Music Finder panel:** searches YouTube in **Music category (`videoCategoryId=10`)** via server-held `YOUTUBE_API_KEY`, with genre chips, submit-only + server-side cached searches, track durations (fetched cheaply via `videos.list` contentDetails for 1 quota unit per batch), `Play now` (`play_item` action) and `Queue` buttons, and all states (loading, empty, quota reached with paste-link fallback, `not_configured` when no API key, unavailable).
-- **Honest zero-video playback:** in zero-video mode the app downloads no YouTube video stream. Audio comes from the bot's audio stream in LiveKit voice (or you can click **Open on YouTube** to listen externally, or preview video for one track by toggling the switch). Direct `mp3`/radio URLs play locally via a synced `<audio>` element with **zero video bytes**.
-- **Voice bandwidth savings:** 32 kbps mono Opus with `dtx: true` and `red: false`; video/screen tracks are unsubscribed until the user explicitly enables the Video stage or starts a camera/screen share. Cover art thumbnails can also be toggled off in Music Finder.
+- **MP3 only — no YouTube video player is ever embedded.** `YT.Player` and YouTube `<iframe>`s are completely removed from the music player (`iframe count = 0` always), so YouTube captcha / "sign in to confirm you're not a bot" prompts never appear and zero video bytes are downloaded.
+- **Server-side MP3 conversion & disk cache:** when a user picks a song from YouTube search (or pastes a YouTube link), `nebula-api` runs `yt-dlp` (with QuickJS n-challenge solving and multi-client fallbacks) and converts the audio to a real MP3 file via **FFmpeg** (`MP3_BITRATE`, default `128K`). Converted files are cached on server disk (`MP3_CACHE_DIR`, LRU-capped by `MP3_CACHE_MAX_MB`, default 350 MB) and served through a signed URL (`/api/v1/rooms/{id}/bot/audio-stream`) with `Content-Type: audio/mpeg` and full HTTP `Range` support (`http.ServeContent`) for instant seeking.
+- **Live conversion status & pre-conversion:** the UI shows a live "Converting YouTube video to MP3..." indicator polled from `GET /rooms/{id}/bot/mp3-status`, and the server pre-warms the next queued track in the background. Conversion jobs are deduplicated per video ID and detached from individual HTTP client disconnects, so 10 listeners starting the same song trigger **one** conversion.
+- **Synced room playback + extra features:** everyone in the zone hears the same MP3 clock. Includes Play now, **Play next** queue insertion, Queue/Remove/Clear, play/pause, seek, **Repeat (off / all / one)**, **Shuffle**, vote-skip, server-tracked history for looping, `ended` deduplication so multiple clients finishing together never double-skip, self-healing auto-advance if playback drifts past duration, **Download MP3** (`?download=1` attachment), speech-based volume ducking (configurable level), and a local `<audio>` clock synced across tabs/DMs without remounting.
+- **Moveable player:** the floating MP3 player (`NowPlayingWidget`) appears **only when a track is currently loaded** and can be **dragged anywhere on screen** (position persisted to `localStorage`, clamped to viewport on resize, reset-to-corner button). It stays usable over the map and DMs.
+- **Voice bandwidth savings:** 32 kbps mono Opus with `dtx: true` and `red: false` (64 kbps clear-voice option in Settings); video/screen tracks are unsubscribed until the user explicitly enables the Video stage or starts a camera/screen share. Cover art thumbnails can be toggled off in Settings → Appearance.
 
 ![Live packaged-origin shell](docs/screenshots/packaged-shell.png)
 
@@ -52,7 +54,7 @@ Creating a new planet (`New planet` or `POST /servers/{id}/rooms` with `moonName
 | Voice & video media | **LiveKit SFU** (self-hosted, Redis-clustered) — simulcast, dynacast, adaptive stream, echo cancellation, noise suppression, AGC, camera & screen-share tracks, private 1:1 and group DM calls. |
 | Control plane | **Go modular monolith** (`chi` + `pgx` pool + `go-redis` + `gorilla/websocket`), feature-first modules, REST + WebSocket realtime. Stateless API replicas behind a load balancer with Redis Pub/Sub fanout. |
 | Storage | **PostgreSQL 17** (migrations embedded, `citext`, `pgcrypto`, transactions, indexes) + **Redis 7.4** (presence leases, rate limits, cached YouTube searches, bot vote sets, pub/sub). |
-| Media bot | Python worker (`livekit-rtc` + **FFmpeg**) publishing direct audio/video URLs into LiveKit room tracks, reconciled from Postgres + woken instantly via Redis pub/sub. **YouTube uses the official visible YouTube IFrame API per client**, never downloaded or extracted, server-synced play/pause/seek with <2 s drift correction. |
+| Music playback | **MP3-only server conversion** (`nebula-api` + bundled `yt-dlp` + QuickJS + **FFmpeg**) cached on disk and streamed as `audio/mpeg` with HTTP Range to each room listener's synced `<audio>` element (<2.2 s drift correction, pre-warmed next track). Zero YouTube iframes, zero video downloads. Optional Python `livekit-rtc` worker remains for direct `media` streams only (off by default on low-RAM stacks). |
 | Auth | JWT HS256 short-lived access tokens (15 min) + rotating hashed refresh tokens in PostgreSQL (replay of a revoked refresh token is rejected). Bcrypt password hashing (cost 12). Guests use a hard-capped **2-hour** session. |
 
 ## Features
@@ -66,7 +68,35 @@ Creating a new planet (`New planet` or `POST /servers/{id}/rooms` with `moonName
 - **Group voice rooms + group text in every room**: LiveKit room tokens, remote audio routing with edge attenuation, screen share & camera tracks, per-room persisted chat history, live WS delivery.
 - **Spatial Orbit map**: glass room circles sized by member/size tier with avatar clusters, pan/zoom (wheel + drag + arrow keys + buttons), constellation edges, hover sync between list and map, active-first room sorting that freezes order while pointer is over the list, collapse-to-icons room list (persisted), Ctrl+K search, auto-fit minimap/reset for large room counts.
   - **Edge overhearing**: click **Sit on rim** or drag your own avatar onto a circle's rim. Your avatar moves to the rim, shows an ear badge to everyone, and other clients attenuate that room's remote audio routing to **12%** while you're seated at the edge.
-- **Room media bot (Watch tab)**: official YouTube IFrame Player API (visible, ≥200×200 px — verified 200 px height), shared queue with "added by" labels, play/pause/seek/next, **majority vote-skip** (`floor(listeners/2)+1`), per-user volume slider that **automatically ducks to 28% while someone speaks**, search on submit only with server-side Redis caching and server-held `YOUTUBE_API_KEY`, and all required states: empty queue, loading spinner, no results, quota reached (offers paste-link fallback), `not_configured` (no API key), and non-embeddable video errors (YouTube error 100/101/150/153 with skip link).
+- **Room MP3 bot (Music tab)**: shared server-converted MP3 queue with "added by" labels, play/pause/seek/next, repeat (`off`/`all`/`one`) and shuffle, **Play next** insertion, majority vote-skip (`floor(listeners/2)+1`), per-user volume slider that **ducks while someone speaks** (toggle + level in Settings), and YouTube Music search with server-side Redis caching and `yt-dlp` keyless fallback.
+
+## Server roles (admin / member) and Superuser
+
+- **Two server roles: `admin` and `member`.** The **server creator is always an `admin`** (cannot be demoted by anyone, not even the superuser).
+- **Admins** can promote members to `Admin` or demote them to `Member`, create/delete planets, edit server settings (name, description, icon, public/private), and remove members from the server (except the creator).
+- **Members** can join rooms, chat, and queue/play MP3 music. Planet creation and server editing are admin-only on the server too.
+- **Instance Superuser** (`isSuperuser`):
+  - Who becomes superuser: accounts named in `SUPERUSER_USERNAMES` (comma-separated, or `SUPERUSER_USERNAME`) or `SEED_ADMIN_USERNAME` are always promoted; otherwise the **first registered human account** on an instance with no superuser yet becomes superuser (the `nebula_system` seed account is never superuser).
+  - Can assign **Admin** or **Member** on **any server** (even private servers they haven't joined, to registered non-members via username or ID), view all servers (`GET /admin/servers`), and grant/revoke Superuser status for other accounts.
+- **Where to manage roles in the UI:**
+  - Server header shield button or top-bar **Roles** button → full Discord-style **Server Settings → Roles & Members** page (role dropdowns, "Give a role" by username, remove member, creator protection badges) and Overview server settings.
+  - Right-click (or click) a user in the room map, sidebar member tree, or member list → **Server role** section with `Promote to Admin` / `Demote to Member` and `Open server roles page`.
+  - **Settings → Server Roles** for cross-server role management, and **Settings → Superuser** (superusers only) for any-server role assignment and superuser accounts.
+
+## Full Settings page & audio devices
+
+A Discord-style **full-screen Settings page** (open via the gear next to your name, closes with **ESC**) includes:
+
+- **My Account**: profile fields, avatar upload, status/pronouns/bio/accent, guest account upgrade, log out.
+- **Voice & Video**:
+  - **Input (microphone) and Output (speaker/headphone) device selectors** (`switchActiveDevice` in LiveKit + `setSinkId` on voice `<audio>` elements and the MP3 player `<audio>`), persisted on the device, auto-refreshed on `devicechange`, with a one-click "Allow microphone access" flow so device labels appear.
+  - **Mic test**: live 20-bar input level meter plus real voice loopback routed to the selected output device, and **Test speakers** chime routed to the selected output device.
+  - **Input mode**: Voice activity (open mic) or Push to talk with bindable PTT key (also on the VoiceDock).
+  - **Voice processing**: echo cancellation, noise suppression, automatic gain control (restarts the live mic track when toggled), 32/64 kbps voice bitrate, voice & music volume sliders, camera device selector.
+- **Keybinds**: mute, deafen, push to talk, **Play/pause music** (`P`), **Open Music panel** (`N`) with conflict detection and reset.
+- **Appearance**: theme accent color swatches, reduce effects (no blur/glow), music cover-art toggle, interface scale (90–120%).
+- **Music**: MP3 engine info, music volume/mute, speech ducking toggle and level.
+- **Server Roles**, **Privacy & Sessions** (guest limits/expiry, locally muted/adjusted users reset), **Superuser** (only for superusers), and **Connection** (origin, ping, reconnect, demo mode).
 - **Private text, voice and video calls**: 1:1 and group DM threads with participant-gated LiveKit call tokens and incoming call notifications.
 - **Full profiles**: avatar URL or direct image upload (validated MIME, 4 MB cap, non-guest), bio, pronouns, custom status, banner URL/gradient, accent color, member cards and server member list with roles.
 - **Accessibility & performance**: keyboard navigation for all actions (dragging never the only way), visible focus rings, 44 px hit targets, icon/label indicators for speaking/muted/edge/guest (never color alone), `prefers-reduced-motion` support, and a **Reduce effects** setting replacing glass blur with solid surfaces and removing glows.
@@ -205,6 +235,10 @@ npm run build
 
 - **Auth:** `POST /auth/guest`, `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`
 - **Profiles/users:** `GET/PATCH /me`, `GET /users/{id}`, `GET /users/search?q=`, `POST /uploads/avatar`
+- **Friends:** `GET /friends`, `POST /friends` (`{userId}` or `{username}`, instant mutual friendship), `DELETE /friends/{userId}` (removes both directions). Realtime `friend.updated` events are pushed to both users.
+- **MP3 music streaming:** `GET /rooms/{id}/bot/audio-url` returns a signed MP3 stream URL (`GET /rooms/{id}/bot/audio-stream?...`, no JWT header required so `<audio>` elements play it directly). YouTube tracks are converted to real MP3 files on the server (`yt-dlp` + QuickJS `qjs` + FFmpeg, multi-client fallbacks, per-video deduplication, `MP3_CACHE_DIR` disk cache), served as `audio/mpeg` with HTTP `Range` support, and `?download=1` returns an `.mp3` attachment. `GET /rooms/{id}/bot/mp3-status?itemId=...` reports `idle | queued | converting | ready | error`.
+- **Roles & superuser:** `PATCH /servers/{id}` (admin settings), `PATCH /servers/{id}/members/{userId}/role` (`{role: 'admin'|'member'}`), `POST /servers/{id}/roles` (`{usernameOrId, role}` for superuser or admins on members), `DELETE /servers/{id}/members/{userId}` (kick), `POST /admin/superuser` (`{usernameOrId, isSuperuser}`, superuser only), `GET /admin/superusers`, `GET /admin/servers` (superuser only), `DELETE /rooms/{id}` (delete planet, admin only). Realtime events `server.roles` and `server.updated` are pushed over WebSocket.
+- **Media bot extras:** `POST /rooms/{id}/bot/control` now also supports `action: 'ended'` (atomic, prevents multi-listener double-skip), `'repeat'` (`repeatMode`: `off|all|one`), and `'shuffle'`; `POST /rooms/{id}/bot/items` accepts `playNext: true` for Play next queue insertion. Bot state includes `repeatMode` and `shuffle`.
 - **Servers:** `GET /servers`, `GET /servers/discover`, `GET /servers/resolve?code=`, `POST /servers` (registered), `GET /servers/{id}`, `POST /servers/{id}/join` (registered), `POST /servers/{id}/visit` (ephemeral), `POST /servers/{id}/leave`, `GET /servers/{id}/members`
 - **Rooms & LiveKit:** `GET/POST /servers/{id}/rooms`, `GET /rooms/{id}`, `POST /rooms/{id}/token`
 - **Chat:** `GET/POST /rooms/{id}/messages`
@@ -267,5 +301,8 @@ For a 1-core / 1 GB RAM server (especially one also running TeamSpeak or a VPN),
 3. Firewall ports needed for the low-RAM stack: `80/tcp`, `443/tcp`, `7881/tcp`, `7882/udp`.
 
 Also note:
+- Updating an existing low-RAM install (keeping data volumes and `.env`): extract over the existing bundle folder (or a new folder reusing `.env` and volumes), then run `docker compose up -d --force-recreate` (do NOT pass `down -v`). `./start.sh` also `chmod +x`es `server-bin/qjs`, `yt-dlp`, `server-bin/ffmpeg` and `nebula-api`.
+- **Low-RAM bundle now includes a static Linux `ffmpeg` binary** (`server-bin/ffmpeg`, mounted read-only into `/usr/local/bin/ffmpeg`) plus `MP3_*` env settings, a persistent `mp3data` volume for cached MP3s, and `SUPERUSER_USERNAMES` env support (set `SUPERUSER_USERNAMES=yourusername` in `.env` and run `docker compose up -d --force-recreate server` to make yourself superuser immediately without changing any other setting). If `SUPERUSER_USERNAMES` is left blank, your first registered account automatically gets superuser status on boot.
+- Audio-only music on the low-RAM stack proxies `audio/webm` through `nebula-api` (with Caddy `flush_interval -1`) and solves YouTube JS challenges using the bundled static `qjs` binary. If YouTube ever asks for cookies on a specific datacenter IP, set `YT_DLP_EXTRA_ARGS` in `.env` (and mount your cookies file read-only into the `server` container).
 - The regular `docker-compose.yml` `web` service no longer has a `build:` section either — it mounts prebuilt `./client/dist` into `nginx:1.27-alpine`. In Caddy mode (`deploy/docker-compose.caddy.yml`), `web` is disabled (`replicas: 0`) and Caddy serves `./client/dist` directly from `/srv/web`.
 - TURN in the standard stack now uses a 50-port relay range (`30000-30049/udp`). For larger TURN deployments on Linux, set `"userland-proxy": false` in `/etc/docker/daemon.json` and restart Docker to avoid per-port proxy processes.

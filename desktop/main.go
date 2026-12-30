@@ -30,7 +30,7 @@ func main() {
 		Bind:              []interface{}{app},
 		DisableResize:     false,
 		Fullscreen:        false,
-		Frameless:         false,
+		Frameless:         true,
 		StartHidden:       false,
 		HideWindowOnClose: false,
 		Windows: &windows.Options{

@@ -15,13 +15,14 @@ type User struct {
 	CustomStatus   string     `json:"customStatus"`
 	AccentColor    string     `json:"accentColor"`
 	IsGuest        bool       `json:"isGuest"`
+	IsSuperuser    bool       `json:"isSuperuser"`
 	GuestExpiresAt *time.Time `json:"guestExpiresAt,omitempty"`
 	LastSeenAt     time.Time  `json:"lastSeenAt"`
 	CreatedAt      time.Time  `json:"createdAt"`
 	IsOnline       bool       `json:"isOnline,omitempty"`
 }
 
-const SelectColumns = `id, username::text, display_name, avatar_url, banner_url, bio, pronouns, custom_status, accent_color, is_guest, guest_expires_at, last_seen_at, created_at`
+const SelectColumns = `id, username::text, display_name, avatar_url, banner_url, bio, pronouns, custom_status, accent_color, is_guest, is_superuser, guest_expires_at, last_seen_at, created_at`
 
 type Scanner interface {
 	Scan(dest ...any) error
@@ -29,7 +30,7 @@ type Scanner interface {
 
 func Scan(s Scanner) (User, error) {
 	var u User
-	err := s.Scan(&u.ID, &u.Username, &u.DisplayName, &u.AvatarURL, &u.BannerURL, &u.Bio, &u.Pronouns, &u.CustomStatus, &u.AccentColor, &u.IsGuest, &u.GuestExpiresAt, &u.LastSeenAt, &u.CreatedAt)
+	err := s.Scan(&u.ID, &u.Username, &u.DisplayName, &u.AvatarURL, &u.BannerURL, &u.Bio, &u.Pronouns, &u.CustomStatus, &u.AccentColor, &u.IsGuest, &u.IsSuperuser, &u.GuestExpiresAt, &u.LastSeenAt, &u.CreatedAt)
 	return u, err
 }
 

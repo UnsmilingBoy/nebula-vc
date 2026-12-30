@@ -7,7 +7,9 @@
 
     @backend path /api/* /uploads/* /ws /health /ready
     handle @backend {
-        reverse_proxy server:8080
+        reverse_proxy server:8080 {
+            flush_interval -1
+        }
     }
 
     handle {

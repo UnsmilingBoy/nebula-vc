@@ -5,13 +5,25 @@ import { RoomList } from '@/components/room/RoomList';
 import { SolarMap } from '@/components/room/SolarMap';
 import { DMView } from '@/components/room/DMView';
 import { RightPanel } from '@/components/layout/RightPanel';
+import { TitleBar } from '@/components/layout/TitleBar';
 import { VoiceDock } from '@/components/room/VoiceDock';
 import { AuthModal } from '@/components/modals/AuthModal';
 import { ServerHubModal } from '@/components/modals/ServerHubModal';
-import { ProfileModal, SettingsModal } from '@/components/modals/ProfileModal';
+import { ProfileModal } from '@/components/modals/ProfileModal';
+import { SettingsModal } from '@/components/settings/SettingsModal';
+import { ServerSettingsModal } from '@/components/settings/ServerSettingsModal';
 import { RoomModal, MembersModal, StartDMModal } from '@/components/modals/RoomModals';
+import { PersistentPlayer } from '@/components/music/PersistentPlayer';
+import { NowPlayingWidget } from '@/components/music/NowPlayingWidget';
+import { UserContextMenuHost } from '@/components/user/UserContextMenu';
 import { getClient } from '@/services/runtime';
 import { ConnectionGate } from '@/components/ConnectionGate';
+
+function isTypingTarget() {
+  const el = document.activeElement;
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+    || el instanceof HTMLSelectElement || (el instanceof HTMLElement && el.isContentEditable);
+}
 
 export default function App() {
   const booting = useStore((s) => s.booting);
@@ -27,54 +39,131 @@ export default function App() {
     void boot();
   }, [boot]);
 
+  // Global voice & music hotkeys (guarded against typing and open dialogs/settings pages).
+  useEffect(() => {
+    if (booting) return;
+    const blocked = () =>
+      isTypingTarget()
+      || Boolean(document.querySelector('[role="dialog"][data-state="open"]'))
+      || useStore.getState().openModal.settings
+      || useStore.getState().openModal.serverSettings;
+
+    const down = (e: KeyboardEvent) => {
+      if (blocked() || e.ctrlKey || e.metaKey || e.altKey) return;
+      const st = useStore.getState();
+      const hk = st.hotkeys;
+      if (e.code === hk.mute && !e.repeat) {
+        e.preventDefault();
+        void st.setMuted(!st.muted);
+      } else if (e.code === hk.deafen && !e.repeat) {
+        e.preventDefault();
+        void st.setDeafened(!st.deafened);
+      } else if (e.code === hk.pushToTalk && !e.repeat && st.pushToTalk) {
+        e.preventDefault();
+        st.setHoldingTalk(true);
+      } else if (e.code === hk.musicPlayPause && !e.repeat && st.activeRoomId) {
+        const playing = st.botByRoom[st.activeRoomId]?.isPlaying;
+        if (st.botByRoom[st.activeRoomId]?.currentItem) {
+          e.preventDefault();
+          void st.controlMusic(playing ? 'pause' : 'play');
+        }
+      } else if (e.code === hk.toggleMusic && !e.repeat) {
+        e.preventDefault();
+        if (st.viewMode === 'map' && st.rightOpen && st.rightTab === 'watch') {
+          useStore.setState({ rightOpen: false });
+        } else {
+          st.openMusicPanel();
+        }
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.code === useStore.getState().hotkeys.pushToTalk && useStore.getState().holdingTalk) {
+        useStore.getState().setHoldingTalk(false);
+      }
+    };
+    const blur = () => {
+      if (useStore.getState().holdingTalk) useStore.getState().setHoldingTalk(false);
+    };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', blur);
+    };
+  }, [booting]);
+
   useEffect(() => {
     if (booting) return;
     const timer = window.setInterval(() => {
       if (!useStore.getState().user?.isGuest) {
         getClient().listDMs().then((dms) => useStore.setState({ dms })).catch(() => {});
+        getClient().listFriends().then((friends) => useStore.setState({ friends })).catch(() => {});
       }
     }, 30_000);
-    return () => clearInterval(timer);
+    const roomsTimer = window.setInterval(() => {
+      if (useStore.getState().activeServerId) void useStore.getState().refreshRooms();
+    }, 8_000);
+    return () => { clearInterval(timer); clearInterval(roomsTimer); };
   }, [booting]);
 
   if (booting) {
     return (
-      <>
-      <div className="flex min-h-[100dvh] w-screen flex-col items-center justify-center bg-bg text-ink">
-        <div className="relative mb-5 flex h-20 w-20 items-center justify-center rounded-full border-2 border-accent/60 shadow-glow">
-          <span className="text-xl font-black tracking-tighter text-accent">N</span>
-          <div className="absolute -inset-3 rounded-full border border-accent/20 animate-spin" style={{ animationDuration: '5s' }} />
+      <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-bg text-ink">
+        <TitleBar />
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center">
+          <div className="relative mb-5 flex h-24 w-24 items-center justify-center">
+            <img src="/appicon.png" alt="Nebula" className="h-20 w-20 rounded-2xl shadow-[0_0_40px_rgba(58,154,108,0.28)]" />
+            <div className="absolute -inset-1 rounded-full border border-accent/25 border-t-accent animate-spin" style={{ animationDuration: '3.5s' }} />
+          </div>
+          <h1 className="text-lg font-bold tracking-tight">Nebula</h1>
+          <p className="mt-1.5 text-xs text-muted">Connecting to your space...</p>
         </div>
-        <h1 className="text-lg font-bold tracking-tight">Nebula</h1>
-        <p className="mt-1.5 text-xs text-muted">Connecting to your server...</p>
+        <ToastHost />
       </div>
-      <ToastHost />
-      </>
     );
   }
 
-  if (connectionError) return (<><ConnectionGate /><ToastHost /></>);
+  if (connectionError) {
+    return (
+      <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-bg text-ink">
+        <TitleBar />
+        <ConnectionGate />
+        <ToastHost />
+      </div>
+    );
+  }
 
   return (
-    <div className="relative flex h-[100dvh] w-screen overflow-hidden bg-bg/10 text-ink">
-      <RoomList searchInputRef={searchInputRef} />
+    <div className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-bg/10 text-ink">
+      <TitleBar />
+      <PersistentPlayer />
+      <NowPlayingWidget />
 
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        {viewMode === 'dm' ? <DMView /> : <SolarMap />}
-        <VoiceDock />
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <RoomList searchInputRef={searchInputRef} />
+
+        <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="relative min-h-0 flex-1">
+            {viewMode === 'dm' ? <DMView /> : <SolarMap />}
+          </div>
+          <VoiceDock />
+        </div>
+
+        {viewMode === 'map' && rightOpen && <RightPanel />}
       </div>
-
-      {viewMode === 'map' && rightOpen && <RightPanel />}
-
 
       <AuthModal />
       <ServerHubModal />
       <ProfileModal />
       <SettingsModal />
+      <ServerSettingsModal />
       <RoomModal />
       <MembersModal />
       <StartDMModal />
 
+      <UserContextMenuHost />
       <ToastHost />
     </div>
   );
@@ -94,7 +183,7 @@ function ToastHost() {
           transition={{ duration: reduceEffects ? 0 : 0.2 }}
           role="status"
           aria-live="polite"
-          className={`fixed bottom-24 left-1/2 z-[80] flex max-w-[min(520px,90vw)] -translate-x-1/2 items-center gap-2 rounded-panel border px-4 py-2.5 text-xs shadow-float backdrop-blur-xl ${
+          className={`fixed bottom-24 left-1/2 z-[120] flex max-w-[min(520px,90vw)] -translate-x-1/2 items-center gap-2 rounded-panel border px-4 py-2.5 text-xs shadow-float backdrop-blur-xl ${
             toast.tone === 'error' ? 'border-danger/35 bg-danger/20 text-ink' : toast.tone === 'success' ? 'border-accent/40 bg-accent/15 text-ink' : 'border-white/[0.07] bg-surface/95 text-ink'
           }`}
         >

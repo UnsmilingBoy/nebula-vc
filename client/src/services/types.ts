@@ -4,6 +4,7 @@ import type {
   BotState,
   DMThread,
   Message,
+  MP3Status,
   Participant,
   PresencePatch,
   Room,
@@ -13,6 +14,9 @@ import type {
   User,
   VoiceTokenResponse,
 } from '@/types/models';
+
+export type BotControlAction = 'play' | 'pause' | 'seek' | 'next' | 'ended' | 'remove' | 'clear' | 'play_item' | 'repeat' | 'shuffle';
+export type BotControlOpts = { positionMs?: number; itemId?: string; repeatMode?: 'off' | 'all' | 'one'; shuffle?: boolean };
 
 export interface RealtimeHandlers {
   onEvent: (event: string, payload: any) => void;
@@ -44,6 +48,10 @@ export interface NebulaClient {
   searchUsers(query: string): Promise<User[]>;
   getUser(id: string): Promise<User>;
 
+  listFriends(): Promise<User[]>;
+  addFriend(userId: string): Promise<User[]>;
+  removeFriend(userId: string): Promise<User[]>;
+
   listServers(): Promise<Server[]>;
   discoverServers(): Promise<Server[]>;
   resolveInvite(code: string): Promise<Server>;
@@ -52,19 +60,28 @@ export interface NebulaClient {
   visitServer(id: string, inviteCode?: string): Promise<{ server: Server; ephemeral: boolean }>;
   leaveServer(id: string): Promise<void>;
   listMembers(serverId: string): Promise<ServerMember[]>;
+  updateServer(serverId: string, patch: { name?: string; description?: string; iconUrl?: string; isPublic?: boolean }): Promise<Server>;
+  setMemberRole(serverId: string, userId: string, role: 'admin' | 'member'): Promise<ServerMember[]>;
+  assignRole(serverId: string, req: { userId?: string; username?: string; usernameOrId?: string; role: 'admin' | 'member' }): Promise<ServerMember[]>;
+  kickMember(serverId: string, userId: string): Promise<void>;
+  setSuperuser(req: { userId?: string; usernameOrId?: string; isSuperuser: boolean }): Promise<User>;
+  listSuperusers(): Promise<User[]>;
+  listAllServers(): Promise<Server[]>;
 
   listRooms(serverId: string): Promise<Room[]>;
   createRoom(serverId: string, name: string, topic: string, moonNames?: string[]): Promise<Room>;
+  deleteRoom(roomId: string): Promise<void>;
   getVoiceToken(roomId: string, opts?: { canPublish?: boolean; inviteCode?: string }): Promise<VoiceTokenResponse>;
 
   listMessages(roomId: string): Promise<Message[]>;
   sendMessage(roomId: string, body: string, attachmentUrl?: string): Promise<Message>;
 
   getBotState(roomId: string): Promise<BotState>;
-  addBotItem(roomId: string, url: string, kind?: 'audio' | 'video'): Promise<BotState>;
-  botControl(roomId: string, action: 'play' | 'pause' | 'seek' | 'next' | 'remove' | 'clear' | 'play_item', opts?: { positionMs?: number; itemId?: string }): Promise<BotState>;
+  addBotItem(roomId: string, url: string, kind?: 'audio' | 'video', opts?: { playNext?: boolean }): Promise<BotState>;
+  botControl(roomId: string, action: BotControlAction, opts?: BotControlOpts): Promise<BotState>;
   voteSkip(roomId: string): Promise<BotState>;
   getBotAudioUrl(roomId: string, itemId?: string, refresh?: boolean): Promise<{ url: string; sourceType: string; durationSeconds?: number }>;
+  getMP3Status(roomId: string, itemId?: string): Promise<MP3Status>;
   searchYouTube(query: string, opts?: { music?: boolean }): Promise<BotSearchResponse>;
 
   listDMs(): Promise<DMThread[]>;

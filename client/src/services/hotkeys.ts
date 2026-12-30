@@ -2,12 +2,16 @@ export interface HotkeyMap {
   mute: string;
   deafen: string;
   pushToTalk: string;
+  musicPlayPause: string;
+  toggleMusic: string;
 }
 
 export const DEFAULT_HOTKEYS: HotkeyMap = {
   mute: 'KeyM',
   deafen: 'KeyD',
   pushToTalk: 'KeyV',
+  musicPlayPause: 'KeyP',
+  toggleMusic: 'KeyN',
 };
 
 const STORAGE_KEY = 'nebula.hotkeys';
@@ -27,6 +31,8 @@ export function loadHotkeys(storage?: Pick<Storage, 'getItem'>): HotkeyMap {
       mute: validCode(parsed?.mute) ? parsed.mute : DEFAULT_HOTKEYS.mute,
       deafen: validCode(parsed?.deafen) ? parsed.deafen : DEFAULT_HOTKEYS.deafen,
       pushToTalk: validCode(parsed?.pushToTalk) ? parsed.pushToTalk : DEFAULT_HOTKEYS.pushToTalk,
+      musicPlayPause: validCode(parsed?.musicPlayPause) ? parsed.musicPlayPause : DEFAULT_HOTKEYS.musicPlayPause,
+      toggleMusic: validCode(parsed?.toggleMusic) ? parsed.toggleMusic : DEFAULT_HOTKEYS.toggleMusic,
     };
   } catch {
     return { ...DEFAULT_HOTKEYS };

@@ -22,12 +22,12 @@ type Message struct {
 	EditedAt      *time.Time `json:"editedAt,omitempty"`
 }
 
-const msgSelect = `SELECT m.id, m.room_id, m.dm_id, m.body, m.attachment_url, m.created_at, m.edited_at, u.id, u.username::text, u.display_name, u.avatar_url, u.banner_url, u.bio, u.pronouns, u.custom_status, u.accent_color, u.is_guest, u.guest_expires_at, u.last_seen_at, u.created_at FROM messages m JOIN users u ON u.id=m.author_id `
+const msgSelect = `SELECT m.id, m.room_id, m.dm_id, m.body, m.attachment_url, m.created_at, m.edited_at, u.id, u.username::text, u.display_name, u.avatar_url, u.banner_url, u.bio, u.pronouns, u.custom_status, u.accent_color, u.is_guest, u.is_superuser, u.guest_expires_at, u.last_seen_at, u.created_at FROM messages m JOIN users u ON u.id=m.author_id `
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var m Message
 	err := row.Scan(&m.ID, &m.RoomID, &m.DMID, &m.Body, &m.AttachmentURL, &m.CreatedAt, &m.EditedAt,
-		&m.Author.ID, &m.Author.Username, &m.Author.DisplayName, &m.Author.AvatarURL, &m.Author.BannerURL, &m.Author.Bio, &m.Author.Pronouns, &m.Author.CustomStatus, &m.Author.AccentColor, &m.Author.IsGuest, &m.Author.GuestExpiresAt, &m.Author.LastSeenAt, &m.Author.CreatedAt)
+		&m.Author.ID, &m.Author.Username, &m.Author.DisplayName, &m.Author.AvatarURL, &m.Author.BannerURL, &m.Author.Bio, &m.Author.Pronouns, &m.Author.CustomStatus, &m.Author.AccentColor, &m.Author.IsGuest, &m.Author.IsSuperuser, &m.Author.GuestExpiresAt, &m.Author.LastSeenAt, &m.Author.CreatedAt)
 	return m, err
 }
 
@@ -100,7 +100,7 @@ type pgxRows interface {
 	Err() error
 }
 
-const msgInsertSelect = `SELECT i.id, i.room_id, i.dm_id, i.body, i.attachment_url, i.created_at, i.edited_at, u.id, u.username::text, u.display_name, u.avatar_url, u.banner_url, u.bio, u.pronouns, u.custom_status, u.accent_color, u.is_guest, u.guest_expires_at, u.last_seen_at, u.created_at FROM inserted i JOIN users u ON u.id=i.author_id`
+const msgInsertSelect = `SELECT i.id, i.room_id, i.dm_id, i.body, i.attachment_url, i.created_at, i.edited_at, u.id, u.username::text, u.display_name, u.avatar_url, u.banner_url, u.bio, u.pronouns, u.custom_status, u.accent_color, u.is_guest, u.is_superuser, u.guest_expires_at, u.last_seen_at, u.created_at FROM inserted i JOIN users u ON u.id=i.author_id`
 
 func (s *Service) CreateRoom(ctx context.Context, userID, roomID, body, attachmentURL string) (Message, error) {
 	clean, err := validateContent(body, attachmentURL)

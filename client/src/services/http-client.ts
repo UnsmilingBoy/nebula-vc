@@ -1,8 +1,8 @@
 import type {
-  AuthResponse, BotSearchResponse, BotState, DMThread, Message, PresencePatch,
+  AuthResponse, BotSearchResponse, BotState, DMThread, MP3Status, Message, PresencePatch,
   Room, Server, ServerMember, SessionInfo, User, VoiceTokenResponse,
 } from '@/types/models';
-import type { NebulaClient, RealtimeConnection, RealtimeHandlers } from './types';
+import type { BotControlAction, BotControlOpts, NebulaClient, RealtimeConnection, RealtimeHandlers } from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -201,6 +201,15 @@ export class HttpNebulaClient implements NebulaClient {
   getUser(id: string) {
     return this.raw<User>(`/users/${encodeURIComponent(id)}`);
   }
+  listFriends() {
+    return this.raw<{ items: User[] }>('/friends').then((r) => r.items || []);
+  }
+  addFriend(userId: string) {
+    return this.raw<{ items: User[] }>('/friends', { method: 'POST', body: JSON.stringify({ userId }) }).then((r) => r.items || []);
+  }
+  removeFriend(userId: string) {
+    return this.raw<{ items: User[] }>(`/friends/${encodeURIComponent(userId)}`, { method: 'DELETE' }).then((r) => r.items || []);
+  }
 
   listServers() {
     return this.raw<{ items: Server[] }>('/servers').then((r) => r.items);
@@ -224,7 +233,28 @@ export class HttpNebulaClient implements NebulaClient {
     return this.raw<void>(`/servers/${id}/leave`, { method: 'POST' });
   }
   listMembers(serverId: string) {
-    return this.raw<{ items: ServerMember[] }>(`/servers/${serverId}/members`).then((r) => r.items);
+    return this.raw<{ items: ServerMember[] }>(`/servers/${serverId}/members`).then((r) => r.items || []);
+  }
+  updateServer(serverId: string, patch: { name?: string; description?: string; iconUrl?: string; isPublic?: boolean }) {
+    return this.raw<Server>(`/servers/${serverId}`, { method: 'PATCH', body: JSON.stringify(patch) });
+  }
+  setMemberRole(serverId: string, userId: string, role: 'admin' | 'member') {
+    return this.raw<{ items: ServerMember[] }>(`/servers/${serverId}/members/${userId}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }).then((r) => r.items || []);
+  }
+  assignRole(serverId: string, req: { userId?: string; username?: string; usernameOrId?: string; role: 'admin' | 'member' }) {
+    return this.raw<{ items: ServerMember[] }>(`/servers/${serverId}/roles`, { method: 'POST', body: JSON.stringify(req) }).then((r) => r.items || []);
+  }
+  kickMember(serverId: string, userId: string) {
+    return this.raw<void>(`/servers/${serverId}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+  }
+  setSuperuser(req: { userId?: string; usernameOrId?: string; isSuperuser: boolean }) {
+    return this.raw<User>('/admin/superuser', { method: 'POST', body: JSON.stringify(req) });
+  }
+  listSuperusers() {
+    return this.raw<{ items: User[] }>('/admin/superusers').then((r) => r.items || []);
+  }
+  listAllServers() {
+    return this.raw<{ items: Server[] }>('/admin/servers').then((r) => r.items || []);
   }
 
   listRooms(serverId: string) {
@@ -232,6 +262,9 @@ export class HttpNebulaClient implements NebulaClient {
   }
   createRoom(serverId: string, name: string, topic: string, moonNames?: string[]) {
     return this.raw<Room>(`/servers/${serverId}/rooms`, { method: 'POST', body: JSON.stringify({ name, topic, moonNames }) });
+  }
+  deleteRoom(roomId: string) {
+    return this.raw<void>(`/rooms/${roomId}`, { method: 'DELETE' });
   }
   getVoiceToken(roomId: string, opts?: { canPublish?: boolean; inviteCode?: string }) {
     return this.raw<VoiceTokenResponse>(`/rooms/${roomId}/token`, { method: 'POST', body: JSON.stringify(opts || {}) });
@@ -247,18 +280,25 @@ export class HttpNebulaClient implements NebulaClient {
   getBotState(roomId: string) {
     return this.raw<BotState>(`/rooms/${roomId}/bot`);
   }
-  addBotItem(roomId: string, url: string, kind?: 'audio' | 'video') {
-    return this.raw<BotState>(`/rooms/${roomId}/bot/items`, { method: 'POST', body: JSON.stringify({ url, kind }) });
+  addBotItem(roomId: string, url: string, kind?: 'audio' | 'video', opts?: { playNext?: boolean }) {
+    return this.raw<BotState>(`/rooms/${roomId}/bot/items`, { method: 'POST', body: JSON.stringify({ url, kind: kind || 'audio', ...(opts?.playNext ? { playNext: true } : {}) }) });
   }
-  botControl(roomId: string, action: 'play' | 'pause' | 'seek' | 'next' | 'remove' | 'clear' | 'play_item', opts?: { positionMs?: number; itemId?: string }) {
+  botControl(roomId: string, action: BotControlAction, opts?: BotControlOpts) {
     return this.raw<BotState>(`/rooms/${roomId}/bot/control`, { method: 'POST', body: JSON.stringify({ action, ...opts }) });
   }
-  getBotAudioUrl(roomId: string, itemId?: string, refresh?: boolean) {
+  async getBotAudioUrl(roomId: string, itemId?: string, refresh?: boolean) {
     const qs = new URLSearchParams();
     if (itemId) qs.set('itemId', itemId);
     if (refresh) qs.set('refresh', '1');
     const q = qs.toString();
-    return this.raw<{ url: string; sourceType: string; durationSeconds?: number }>(`/rooms/${roomId}/bot/audio-url${q ? `?${q}` : ''}`);
+    const res = await this.raw<{ url: string; sourceType: string; durationSeconds?: number }>(`/rooms/${roomId}/bot/audio-url${q ? `?${q}` : ''}`);
+    if (res.url && res.url.startsWith('/') && this.origin) {
+      return { ...res, url: `${this.origin}${res.url}` };
+    }
+    return res;
+  }
+  getMP3Status(roomId: string, itemId?: string) {
+    return this.raw<MP3Status>(`/rooms/${roomId}/bot/mp3-status${itemId ? `?itemId=${encodeURIComponent(itemId)}` : ''}`);
   }
   voteSkip(roomId: string) {
     return this.raw<BotState>(`/rooms/${roomId}/bot/vote-skip`, { method: 'POST', body: '{}' });

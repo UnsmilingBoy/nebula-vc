@@ -9,9 +9,9 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/nebula-api ./cmd/api
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata wget \
+RUN apk add --no-cache ca-certificates tzdata wget ffmpeg yt-dlp \
     && addgroup -S nebula && adduser -S -G nebula -u 10001 nebula \
-    && mkdir -p /data/uploads && chown -R nebula:nebula /data
+    && mkdir -p /data/uploads /data/mp3 && chown -R nebula:nebula /data
 
 WORKDIR /app
 COPY --from=build /out/nebula-api /usr/local/bin/nebula-api

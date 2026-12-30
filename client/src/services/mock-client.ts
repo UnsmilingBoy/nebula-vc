@@ -2,7 +2,8 @@ import type {
   AuthResponse, BotItem, BotSearchResponse, BotState, DMThread, Message, Participant,
   Room, Server, ServerMember, User, VoiceTokenResponse,
 } from '@/types/models';
-import type { NebulaClient, RealtimeConnection, RealtimeHandlers } from './types';
+import type { BotControlAction, BotControlOpts, NebulaClient, RealtimeConnection, RealtimeHandlers } from './types';
+import type { MP3Status } from '@/types/models';
 import { ApiError } from './http-client';
 
 const now = Date.now();
@@ -67,7 +68,7 @@ export class MockNebulaClient implements NebulaClient {
   private speakerTimer: number | null = null;
 
   private users: User[] = [
-    makeUser({ id: 'u-nova', username: 'nova', displayName: 'Nova', accentColor: '#3A9A6C', bio: 'Synths, space maps, and side projects.', customStatus: 'around', pronouns: 'they/them' }),
+    makeUser({ id: 'u-nova', username: 'nova', displayName: 'Nova', accentColor: '#3A9A6C', bio: 'Synths, space maps, and side projects.', customStatus: 'around', pronouns: 'they/them', isSuperuser: true }),
     makeUser({ id: 'u-kai', username: 'kairos', displayName: 'Kairos', accentColor: '#7DD3FC', bio: 'Rust, WebRTC and espresso. Mostly in The Foundry.', customStatus: 'at my desk', pronouns: 'he/him' }),
     makeUser({ id: 'u-mira', username: 'mira', displayName: 'Mira Sol', accentColor: '#FDA4AF', bio: 'Books, film, and good playlists.', customStatus: "picking tonight's movie", pronouns: 'she/her' }),
     makeUser({ id: 'u-theo', username: 'theo', displayName: 'Theo Vance', accentColor: '#C4B5FD', bio: 'DevOps & self-hosting nerd.', customStatus: 'working', pronouns: 'he/him' }),
@@ -78,7 +79,7 @@ export class MockNebulaClient implements NebulaClient {
   ];
 
   private servers: Server[] = [
-    { id: 'srv-commons', name: 'Nebula Commons', slug: 'nebula-commons', description: 'Public lounge for music, code, cinema nights, and late-night talk.', iconUrl: '', isPublic: true, inviteCode: 'NEBULA', ownerId: 'u-nova', role: 'owner', joined: true, memberCount: 248, createdAt: iso(-9e8) },
+    { id: 'srv-commons', name: 'Nebula Commons', slug: 'nebula-commons', description: 'Public lounge for music, code, cinema nights, and late-night talk.', iconUrl: '', isPublic: true, inviteCode: 'NEBULA', ownerId: 'u-nova', role: 'admin', joined: true, memberCount: 248, createdAt: iso(-9e8) },
     { id: 'srv-signal', name: 'Signal Workshop', slug: 'signal-workshop', description: 'Hardware tinkering, open-source audio gear, and synth builds.', iconUrl: '', isPublic: true, inviteCode: 'SIGNAL7', ownerId: 'u-theo', joined: true, memberCount: 89, createdAt: iso(-8e8) },
     { id: 'srv-velvet', name: 'Velvet Underground', slug: 'velvet-underground', description: 'Private listening club. Ask for an invite to get the code.', iconUrl: '', isPublic: false, inviteCode: 'VELVET', ownerId: 'u-mira', joined: false, memberCount: 34, createdAt: iso(-7e8) },
     { id: 'srv-orbit', name: 'Orbit Dev Collective', slug: 'orbit-dev', description: 'Public indie hackers space. ship, demo, get feedback.', iconUrl: '', isPublic: true, inviteCode: 'ORBIT88', ownerId: 'u-kai', joined: false, memberCount: 612, createdAt: iso(-5e8) },
@@ -201,7 +202,7 @@ export class MockNebulaClient implements NebulaClient {
   }
 
   private seedBot(r: Room) {
-    this.botMap.set(r.id, { st: { roomId: r.id, currentItem: null, isPlaying: false, positionMs: 0, queue: [], skipVotes: 0, skipNeeded: 1, updatedAt: Date.now() }, basePosMs: 0, startedAt: 0 });
+    this.botMap.set(r.id, { st: { roomId: r.id, currentItem: null, isPlaying: false, positionMs: 0, queue: [], skipVotes: 0, skipNeeded: 1, updatedAt: Date.now(), repeatMode: 'off', shuffle: false }, basePosMs: 0, startedAt: 0 });
   }
 
   private mkItem(roomId: string, sourceType: 'youtube' | 'media', sourceId: string, title: string, addedByName: string, pos: number): BotItem {
@@ -317,7 +318,7 @@ export class MockNebulaClient implements NebulaClient {
   async createServer(req: { name: string; description: string; isPublic: boolean }) {
     if (this.sessionIsGuest) this.guestError('Sign in with an account to create servers.');
     await delay();
-    const srv: Server = { id: `srv-${Date.now()}`, name: req.name, slug: req.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), description: req.description, iconUrl: '', isPublic: req.isPublic, inviteCode: Math.random().toString(36).slice(2, 8).toUpperCase(), ownerId: this.user.id, role: 'owner', joined: true, memberCount: 1, createdAt: new Date().toISOString() };
+    const srv: Server = { id: `srv-${Date.now()}`, name: req.name, slug: req.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), description: req.description, iconUrl: '', isPublic: req.isPublic, inviteCode: Math.random().toString(36).slice(2, 8).toUpperCase(), ownerId: this.user.id, role: 'admin', joined: true, memberCount: 1, createdAt: new Date().toISOString() };
     this.servers.unshift(srv);
     this.roomsByServer[srv.id] = [
       { id: `${srv.id}-0`, serverId: srv.id, name: 'The Lounge', topic: 'Drop in and say hello', kind: 'voice', position: 0, maxParticipants: 64, spatialX: 0, spatialY: 0, sizeTier: 3, createdAt: new Date().toISOString(), participants: [], serverIsPublic: req.isPublic, liveKitRoom: `demo_${srv.id}_0` },
@@ -353,12 +354,111 @@ export class MockNebulaClient implements NebulaClient {
     if (srv) { srv.joined = false; }
   }
 
+  private roleMap: Record<string, Record<string, 'admin' | 'member'>> = {};
+
+  private rolesFor(serverId: string): Record<string, 'admin' | 'member'> {
+    if (!this.roleMap[serverId]) {
+      const srv = this.servers.find((s) => s.id === serverId);
+      this.roleMap[serverId] = {
+        'u-nova': 'admin',
+        'u-kai': srv?.ownerId === 'u-kai' ? 'admin' : 'admin',
+        'u-mira': 'member',
+        'u-theo': srv?.ownerId === 'u-theo' ? 'admin' : 'member',
+        'u-jun': 'member',
+      };
+      if (srv) this.roleMap[serverId][srv.ownerId] = 'admin';
+      this.roleMap[serverId][this.user.id] = this.roleMap[serverId][this.user.id] || 'admin';
+    }
+    return this.roleMap[serverId];
+  }
+
   async listMembers(serverId: string): Promise<ServerMember[]> {
-    const ids = ['u-nova', 'u-kai', 'u-mira', 'u-theo', 'u-jun'];
-    return ids.map((uid, i) => {
-      const u = this.users.find((x) => x.id === uid)!;
-      return { userId: u.id, username: u.username, displayName: u.displayName, avatarUrl: u.avatarUrl, accentColor: u.accentColor, customStatus: u.customStatus, role: i === 0 ? 'owner' : i === 1 ? 'admin' : 'member', joinedAt: iso(-i * 1e8) };
+    const ids = Object.keys(this.rolesFor(serverId));
+    const srv = this.servers.find((s) => s.id === serverId);
+    const out: ServerMember[] = [];
+    ids.forEach((uid, i) => {
+      const u = this.users.find((x) => x.id === uid);
+      if (!u) return;
+      const isOwner = srv?.ownerId === uid;
+      out.push({
+        userId: u.id, username: u.username, displayName: u.displayName, avatarUrl: u.avatarUrl,
+        accentColor: u.accentColor, customStatus: u.customStatus,
+        role: isOwner ? 'admin' : this.rolesFor(serverId)[uid] || 'member',
+        isSuperuser: Boolean(u.isSuperuser), isOwner, joinedAt: iso(-i * 1e8),
+      });
     });
+    return out.sort((a, b) => (a.role === 'admin' ? 0 : 1) - (b.role === 'admin' ? 0 : 1));
+  }
+
+  private canManage(serverId: string): boolean {
+    const srv = this.servers.find((s) => s.id === serverId);
+    return Boolean(this.user.isSuperuser || (srv && srv.ownerId === this.user.id) || this.rolesFor(serverId)[this.user.id] === 'admin');
+  }
+
+  async updateServer(serverId: string, patch: { name?: string; description?: string; iconUrl?: string; isPublic?: boolean }) {
+    if (!this.canManage(serverId)) throw new ApiError(403, 'FORBIDDEN', 'Only server admins or the superuser can edit server settings.');
+    const srv = this.servers.find((s) => s.id === serverId);
+    if (!srv) throw new ApiError(404, 'NOT_FOUND', 'Server not found');
+    if (patch.name !== undefined) srv.name = patch.name.trim() || srv.name;
+    if (patch.description !== undefined) srv.description = patch.description;
+    if (patch.iconUrl !== undefined) srv.iconUrl = patch.iconUrl;
+    if (patch.isPublic !== undefined) srv.isPublic = patch.isPublic;
+    return { ...srv };
+  }
+
+  async setMemberRole(serverId: string, userId: string, role: 'admin' | 'member'): Promise<ServerMember[]> {
+    if (this.sessionIsGuest || !this.canManage(serverId)) throw new ApiError(403, 'FORBIDDEN', 'Only server admins or the superuser can change roles.');
+    const srv = this.servers.find((s) => s.id === serverId);
+    if (srv && userId === srv.ownerId) {
+      if (role !== 'admin') throw new ApiError(422, 'VALIDATION_ERROR', 'The server creator always stays an admin of this server.');
+      this.rolesFor(serverId)[userId] = 'admin';
+    } else {
+      const target = this.users.find((u) => u.id === userId);
+      if (!target) throw new ApiError(404, 'NOT_FOUND', 'User not found');
+      if (target.isGuest) throw new ApiError(422, 'VALIDATION_ERROR', 'Guests cannot hold server roles.');
+      const existing = userId in this.rolesFor(serverId);
+      if (!existing && !this.user.isSuperuser) throw new ApiError(422, 'VALIDATION_ERROR', 'Only the superuser can grant roles to non-members.');
+      this.rolesFor(serverId)[userId] = role;
+      if (role && srv && !existing && userId === this.user.id) srv.joined = true;
+    }
+    if (userId === this.user.id && srv) srv.role = this.rolesFor(serverId)[userId];
+    this.handlers?.onEvent('server.roles', { serverId, targetUserId: userId, userId, role });
+    return this.listMembers(serverId);
+  }
+
+  async assignRole(serverId: string, req: { userId?: string; username?: string; usernameOrId?: string; role: 'admin' | 'member' }): Promise<ServerMember[]> {
+    const ref = (req.userId || req.usernameOrId || req.username || '').replace(/^@/, '').toLowerCase();
+    const u = this.users.find((x) => x.id === req.userId || x.username.toLowerCase() === ref);
+    if (!u) throw new ApiError(404, 'NOT_FOUND', 'User not found');
+    return this.setMemberRole(serverId, u.id, req.role);
+  }
+
+  async kickMember(serverId: string, userId: string) {
+    if (!this.canManage(serverId)) throw new ApiError(403, 'FORBIDDEN', 'Only server admins or the superuser can remove members.');
+    const srv = this.servers.find((s) => s.id === serverId);
+    if (srv?.ownerId === userId) throw new ApiError(422, 'VALIDATION_ERROR', 'The server creator cannot be removed.');
+    delete this.rolesFor(serverId)[userId];
+    this.handlers?.onEvent('server.roles', { serverId, targetUserId: userId, userId, role: '', removed: true });
+  }
+
+  async setSuperuser(req: { userId?: string; usernameOrId?: string; isSuperuser: boolean }) {
+    if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only the superuser can grant or revoke superuser access.');
+    const ref = (req.usernameOrId || '').toLowerCase();
+    const u = this.users.find((x) => x.id === req.userId || x.username.toLowerCase() === ref);
+    if (!u) throw new ApiError(404, 'NOT_FOUND', 'User not found');
+    if (!req.isSuperuser && u.id === this.user.id) throw new ApiError(422, 'VALIDATION_ERROR', 'You cannot remove your own superuser status.');
+    u.isSuperuser = req.isSuperuser;
+    if (u.id === this.user.id) this.user = { ...this.user, isSuperuser: req.isSuperuser };
+    return { ...u };
+  }
+
+  async listSuperusers(): Promise<User[]> {
+    return this.users.filter((u) => u.isSuperuser).map((u) => ({ ...u }));
+  }
+
+  async listAllServers(): Promise<Server[]> {
+    if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only a superuser can view all servers.');
+    return this.servers.map((s) => ({ ...s }));
   }
 
   async listRooms(serverId: string) {
@@ -388,6 +488,16 @@ export class MockNebulaClient implements NebulaClient {
     return planet;
   }
 
+  async deleteRoom(roomId: string) {
+    const r = this.roomMap.get(roomId);
+    if (!r) return;
+    const sid = r.serverId;
+    if (!this.canManage(sid)) throw new ApiError(403, 'FORBIDDEN', 'Only server admins can delete planets.');
+    const toDelete = (this.roomsByServer[sid] || []).filter((x) => x.id === roomId || x.parentId === roomId).map((x) => x.id);
+    this.roomsByServer[sid] = (this.roomsByServer[sid] || []).filter((x) => !toDelete.includes(x.id));
+    toDelete.forEach((id) => { this.roomMap.delete(id); this.botMap.delete(id); });
+  }
+
   async getVoiceToken(roomId: string): Promise<VoiceTokenResponse> {
     const r = this.roomMap.get(roomId);
     const parentId = r?.parentId || roomId;
@@ -413,12 +523,12 @@ export class MockNebulaClient implements NebulaClient {
 
   async getBotState(roomId: string): Promise<BotState> {
     const entry = this.botMap.get(roomId);
-    if (!entry) return { roomId, currentItem: null, isPlaying: false, positionMs: 0, queue: [], skipVotes: 0, skipNeeded: 1, updatedAt: Date.now() };
+    if (!entry) return { roomId, currentItem: null, isPlaying: false, positionMs: 0, queue: [], skipVotes: 0, skipNeeded: 1, updatedAt: Date.now(), repeatMode: 'off', shuffle: false };
     const { pos, isPlaying } = this.effectivePos(roomId);
     return { ...entry.st, isPlaying, positionMs: pos, queue: entry.st.queue.map((i) => ({ ...i })), currentItem: entry.st.currentItem ? { ...entry.st.currentItem } : null };
   }
 
-  async addBotItem(roomId: string, url: string, kind: 'audio' | 'video' = 'audio'): Promise<BotState> {
+  async addBotItem(roomId: string, url: string, kind: 'audio' | 'video' = 'audio', opts?: { playNext?: boolean }): Promise<BotState> {
     await delay(120);
     const entry = this.botMap.get(roomId)!;
     let ytId = '';
@@ -433,6 +543,8 @@ export class MockNebulaClient implements NebulaClient {
     if (!ytId) item.kind = kind;
     if (!entry.st.currentItem) {
       this.advanceTo(roomId, item);
+    } else if (opts?.playNext) {
+      entry.st.queue = [item, ...entry.st.queue];
     } else {
       entry.st.queue = [...entry.st.queue, item];
     }
@@ -458,7 +570,7 @@ export class MockNebulaClient implements NebulaClient {
     return { ...entry.st, positionMs: pos };
   }
 
-  async botControl(roomId: string, action: 'play' | 'pause' | 'seek' | 'next' | 'remove' | 'clear' | 'play_item', opts?: { positionMs?: number; itemId?: string }): Promise<BotState> {
+  async botControl(roomId: string, action: BotControlAction, opts?: BotControlOpts): Promise<BotState> {
     const entry = this.botMap.get(roomId)!;
     if (action === 'play') {
       if (!entry.st.currentItem && entry.st.queue.length) {
@@ -482,6 +594,20 @@ export class MockNebulaClient implements NebulaClient {
       const next = entry.st.queue[0] || null;
       this.advanceTo(roomId, next);
       return this.getBotState(roomId);
+    } else if (action === 'ended') {
+      if (opts?.itemId && entry.st.currentItem?.id !== opts.itemId) return this.getBotState(roomId);
+      if (entry.st.repeatMode === 'one' && entry.st.currentItem) {
+        this.advanceTo(roomId, entry.st.currentItem);
+      } else {
+        const next = entry.st.queue[0] || (entry.st.repeatMode === 'all' && entry.st.currentItem ? entry.st.currentItem : null);
+        this.advanceTo(roomId, next);
+      }
+      return this.getBotState(roomId);
+    } else if (action === 'repeat') {
+      const nextMode = opts?.repeatMode || (entry.st.repeatMode === 'off' ? 'all' : entry.st.repeatMode === 'all' ? 'one' : 'off');
+      entry.st.repeatMode = nextMode;
+    } else if (action === 'shuffle') {
+      entry.st.shuffle = opts?.shuffle ?? !entry.st.shuffle;
     } else if (action === 'remove' && opts?.itemId) {
       if (entry.st.currentItem?.id === opts.itemId) {
         this.advanceTo(roomId, entry.st.queue[0] || null);
@@ -501,7 +627,36 @@ export class MockNebulaClient implements NebulaClient {
     const cur = this.botMap.get(roomId)?.st.currentItem;
     if (!cur) throw new Error('Nothing is playing.');
     if (cur.sourceType !== 'youtube') return { url: cur.sourceId, sourceType: 'direct', durationSeconds: cur.durationSeconds };
-    return { url: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3', sourceType: 'youtube-audio', durationSeconds: cur.durationSeconds };
+    return { url: this.syntheticMp3Url(), sourceType: 'mp3', durationSeconds: cur.durationSeconds };
+  }
+
+  async getMP3Status(roomId: string): Promise<MP3Status> {
+    const cur = this.botMap.get(roomId)?.st.currentItem;
+    return { videoId: cur?.sourceId, state: cur ? 'ready' : 'idle', cached: true };
+  }
+
+  private wavUrl: string | null = null;
+  private syntheticMp3Url(): string {
+    if (this.wavUrl) return this.wavUrl;
+    const sr = 22050;
+    const secs = 24;
+    const n = sr * secs;
+    const data = new DataView(new ArrayBuffer(44 + n * 2));
+    const writeStr = (off: number, s: string) => { for (let i = 0; i < s.length; i++) data.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF'); data.setUint32(4, 36 + n * 2, true); writeStr(8, 'WAVE'); writeStr(12, 'fmt ');
+    data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, 1, true); data.setUint32(24, sr, true);
+    data.setUint32(28, sr * 2, true); data.setUint16(32, 2, true); data.setUint16(34, 16, true);
+    writeStr(36, 'data'); data.setUint32(40, n * 2, true);
+    const notes = [220, 277.18, 329.63, 440, 329.63, 277.18];
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const f = notes[Math.floor(t / 2) % notes.length];
+      const env = Math.min(1, (t % 2) * 8) * Math.min(1, (2 - (t % 2)) * 4);
+      const v = Math.sin(2 * Math.PI * f * t) * 0.22 * env + Math.sin(2 * Math.PI * (f / 2) * t) * 0.12 * env;
+      data.setInt16(44 + i * 2, Math.round(v * 32767), true);
+    }
+    this.wavUrl = URL.createObjectURL(new Blob([data.buffer], { type: 'audio/wav' }));
+    return this.wavUrl;
   }
 
   async voteSkip(roomId: string): Promise<BotState> {
@@ -536,6 +691,23 @@ export class MockNebulaClient implements NebulaClient {
     { id: 'dm-mira', isGroup: false, title: '', participants: [], updatedAt: iso(-4 * 60_000) },
     { id: 'dm-kai', isGroup: false, title: '', participants: [], updatedAt: iso(-38 * 60_000) },
   ];
+
+  private friendIds = new Set<string>(['u-mira', 'u-kai']);
+
+  async listFriends(): Promise<User[]> {
+    return this.users.filter((u) => this.friendIds.has(u.id)).map((u) => ({ ...u, isOnline: true }));
+  }
+
+  async addFriend(userId: string): Promise<User[]> {
+    if (this.sessionIsGuest) this.guestError('Friends require an account.');
+    if (userId !== this.user.id && this.users.some((u) => u.id === userId)) this.friendIds.add(userId);
+    return this.listFriends();
+  }
+
+  async removeFriend(userId: string): Promise<User[]> {
+    this.friendIds.delete(userId);
+    return this.listFriends();
+  }
 
   async listDMs(): Promise<DMThread[]> {
     if (this.sessionIsGuest) this.guestError('Sign in to use private messages.');

@@ -147,6 +147,17 @@ func (s *Service) Register(ctx context.Context, username, displayName, password,
 		}
 		return AuthResponse{}, err
 	}
+	// First human-registered account on an instance with no superuser yet becomes
+	// its initial superuser (unless superuser usernames are explicitly pinned via env).
+	u = s.ensureConfiguredSuperuser(ctx, u)
+	if !u.IsSuperuser && strings.ToLower(u.Username) != "nebula_system" && len(s.cfg.SuperuserUsernames) == 0 && strings.TrimSpace(s.cfg.SeedAdminUsername) == "" {
+		var hasSuper bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE is_superuser=TRUE AND username <> 'nebula_system')`).Scan(&hasSuper); err == nil && !hasSuper {
+			if refreshed, err := users.Scan(s.pool.QueryRow(ctx, `UPDATE users SET is_superuser=TRUE WHERE id=$1 RETURNING `+users.SelectColumns, u.ID)); err == nil {
+				u = refreshed
+			}
+		}
+	}
 	return s.issuePair(ctx, u, ua)
 }
 
@@ -155,7 +166,7 @@ func (s *Service) Login(ctx context.Context, username, password, ua string) (Aut
 	var hash string
 	row := s.pool.QueryRow(ctx, `SELECT `+users.SelectColumns+`, COALESCE(password_hash, '') FROM users WHERE username=$1`, username)
 	var full users.User
-	err := row.Scan(&full.ID, &full.Username, &full.DisplayName, &full.AvatarURL, &full.BannerURL, &full.Bio, &full.Pronouns, &full.CustomStatus, &full.AccentColor, &full.IsGuest, &full.GuestExpiresAt, &full.LastSeenAt, &full.CreatedAt, &hash)
+	err := row.Scan(&full.ID, &full.Username, &full.DisplayName, &full.AvatarURL, &full.BannerURL, &full.Bio, &full.Pronouns, &full.CustomStatus, &full.AccentColor, &full.IsGuest, &full.IsSuperuser, &full.GuestExpiresAt, &full.LastSeenAt, &full.CreatedAt, &hash)
 	if errors.Is(err, pgx.ErrNoRows) || hash == "" {
 		return AuthResponse{}, apperror.ErrUnauthorized("Incorrect username or password.")
 	}
@@ -166,6 +177,7 @@ func (s *Service) Login(ctx context.Context, username, password, ua string) (Aut
 		return AuthResponse{}, apperror.ErrUnauthorized("Incorrect username or password.")
 	}
 	_, _ = s.pool.Exec(ctx, `UPDATE users SET last_seen_at=NOW() WHERE id=$1`, full.ID)
+	full = s.ensureConfiguredSuperuser(ctx, full)
 	return s.issuePair(ctx, full, ua)
 }
 
@@ -192,6 +204,20 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, ua string) (AuthRes
 	u, err := users.Scan(tx.QueryRow(ctx, `SELECT `+users.SelectColumns+` FROM users WHERE id=$1`, userID))
 	if err != nil {
 		return AuthResponse{}, err
+	}
+	// Apply env superuser list on refresh too (tx query).
+	if !u.IsGuest {
+		name := strings.ToLower(u.Username)
+		match := (s.cfg.SeedAdminUsername != "" && name == strings.ToLower(strings.TrimSpace(s.cfg.SeedAdminUsername)))
+		for _, n := range s.cfg.SuperuserUsernames {
+			if strings.ToLower(strings.TrimSpace(n)) == name {
+				match = true
+			}
+		}
+		if match {
+			_, _ = tx.Exec(ctx, `UPDATE users SET is_superuser=TRUE WHERE id=$1`, u.ID)
+			u.IsSuperuser = true
+		}
 	}
 	if u.IsGuest && u.GuestExpiresAt != nil && time.Now().After(*u.GuestExpiresAt) {
 		return AuthResponse{}, apperror.ErrUnauthorized("Your 2-hour guest session has ended. Create a free account to stay.")

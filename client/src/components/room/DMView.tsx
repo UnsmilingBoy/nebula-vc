@@ -3,6 +3,7 @@ import { ArrowLeft, Phone, Video, Send, Plus, Lock, Sparkles, Users } from 'luci
 import { useStore } from '@/store/useStore';
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import { openUserMenuAt } from '@/components/user/UserContextMenu';
 import { formatTime } from '@/lib/utils';
 
 const EMPTY_DM_MESSAGES: import('@/types/models').Message[] = [];
@@ -79,7 +80,9 @@ export function DMView() {
           <>
             <div className="flex h-16 shrink-0 items-center justify-between border-b border-white/[0.07] px-4">
               <div className="flex items-center gap-3 min-w-0">
-                <Avatar name={title} accentColor={others[0]?.accentColor} size="md" />
+                <div onContextMenu={(e) => { e.preventDefault(); if (others[0]) openUserMenuAt(e.clientX, e.clientY, { userId: others[0].id, username: others[0].username, displayName: others[0].displayName, avatarUrl: others[0].avatarUrl, accentColor: others[0].accentColor }); }} className="cursor-pointer" title="Right-click for user options">
+                  <Avatar name={title} avatarUrl={others[0]?.avatarUrl} accentColor={others[0]?.accentColor} size="md" />
+                </div>
                 <div className="min-w-0">
                   <h2 className="truncate text-base font-semibold text-ink">{title}</h2>
                   <p className="truncate text-xs text-muted">{others.map((o) => `@${o.username}`).join(' · ') || 'Private call thread'}</p>
@@ -106,7 +109,9 @@ export function DMView() {
               </div>
               {messages.map((m) => (
                 <div key={m.id} className={`flex gap-2.5 ${m.author.id === user?.id ? 'flex-row-reverse' : ''}`}>
-                  <Avatar name={m.author.displayName} avatarUrl={m.author.avatarUrl} accentColor={m.author.accentColor} size="sm" />
+                  <div onContextMenu={(e) => { e.preventDefault(); openUserMenuAt(e.clientX, e.clientY, { userId: m.author.id, username: m.author.username, displayName: m.author.displayName, avatarUrl: m.author.avatarUrl, accentColor: m.author.accentColor, isGuest: m.author.isGuest }); }} className="cursor-context-menu">
+                    <Avatar name={m.author.displayName} avatarUrl={m.author.avatarUrl} accentColor={m.author.accentColor} size="sm" isGuest={m.author.isGuest} />
+                  </div>
                   <div className={`max-w-[70%] rounded-2xl px-3.5 py-2 ${m.author.id === user?.id ? 'bg-accent/15 border border-accent/25' : 'bg-raised border border-white/[0.07]'}`}>
                     <div className="flex items-center justify-between gap-3 text-[10px] text-muted">
                       <span>{m.author.displayName}</span><span>{formatTime(m.createdAt)}</span>

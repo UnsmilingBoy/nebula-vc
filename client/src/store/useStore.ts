@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type {
-  BotState, DMThread, Message, Participant, PresencePatch, Room, Server, ServerMember, SessionInfo, User,
+  BotState, DMThread, MP3Status, Message, Participant, PresencePatch, Room, Server, ServerMember, SessionInfo, User,
 } from '@/types/models';
 import { getClient, getLiveClient, useDemoMode, useLiveMode } from '@/services/runtime';
 import { ApiError, DEFAULT_SERVER_ORIGIN, HttpNebulaClient, isWails } from '@/services/http-client';
@@ -8,7 +8,7 @@ import { DEFAULT_HOTKEYS, isHotkeyConflict, loadHotkeys, saveHotkeys, type Hotke
 import type { LiveKitSession } from '@/services/livekit-session';
 import { normalizeZoneMeta, shouldHearZone, type ZoneMeta } from '@/services/hearing';
 import type { RemoteParticipant } from 'livekit-client';
-import type { RealtimeConnection } from '@/services/types';
+import type { BotControlAction, BotControlOpts, RealtimeConnection } from '@/services/types';
 
 let rt: RealtimeConnection | null = null;
 let lk: LiveKitSession | null = null;
@@ -20,7 +20,61 @@ export function getLiveKit(): LiveKitSession | null {
   return lk;
 }
 
-export type ModalName = 'auth' | 'serverHub' | 'room' | 'profile' | 'settings' | 'startDM' | 'members';
+export type ModalName = 'auth' | 'serverHub' | 'room' | 'profile' | 'settings' | 'startDM' | 'members' | 'serverSettings';
+
+export type SettingsSection = 'account' | 'voice' | 'keybinds' | 'appearance' | 'music' | 'roles' | 'privacy' | 'superuser' | 'connection';
+
+export const ACCENT_THEME_KEY = 'nebula.accentTheme';
+
+export function applyAccentTheme(color: string) {
+  try {
+    document.documentElement.style.setProperty('--accent', color);
+    document.documentElement.style.setProperty('--speaking', color);
+  } catch { /* ignore */ }
+}
+
+export function applyUiZoom(zoomPct: number) {
+  try {
+    const el = document.getElementById('root');
+    if (el) (el.style as CSSStyleDeclaration & { zoom?: string }).zoom = String(zoomPct / 100);
+  } catch { /* ignore */ }
+}
+
+function loadPlayerPos(): { x: number; y: number } | null {
+  try {
+    const raw = localStorage.getItem('nebula.playerPos');
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (typeof p?.x === 'number' && typeof p?.y === 'number') return { x: p.x, y: p.y };
+  } catch { /* ignore */ }
+  return null;
+}
+
+export interface UserAudioPref {
+  volume: number;
+  muted: boolean;
+}
+
+export interface MenuUser {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  accentColor: string;
+  isGuest?: boolean;
+  roomId?: string;
+}
+
+export type BotAction = BotControlAction;
+
+function loadUserAudioPrefs(): Record<string, UserAudioPref> {
+  try {
+    const raw = localStorage.getItem('nebula.userAudioPrefs');
+    return raw ? (JSON.parse(raw) as Record<string, UserAudioPref>) : {};
+  } catch {
+    return {};
+  }
+}
 
 interface StoreState {
   mode: 'live' | 'demo';
@@ -51,6 +105,28 @@ interface StoreState {
   volume: number;
   watchVolume: number;
   watchMuted: boolean;
+  musicAudioLoading: boolean;
+  musicAudioError: string | null;
+  musicNeedsTap: boolean;
+  mp3Status: MP3Status | null;
+  inputDeviceId: string;
+  outputDeviceId: string;
+  cameraDeviceId: string;
+  echoCancellation: boolean;
+  noiseSuppression: boolean;
+  autoGainControl: boolean;
+  voiceBitrate: number;
+  musicDucking: boolean;
+  musicDuckLevel: number;
+  musicThumbnails: boolean;
+  accentTheme: string;
+  uiZoom: number;
+  playerPos: { x: number; y: number } | null;
+  settingsTab: SettingsSection;
+  serverSettingsTab: 'overview' | 'roles' | 'members';
+  userAudioPrefs: Record<string, UserAudioPref>;
+  friends: User[];
+  userMenu: { x: number; y: number; user: MenuUser } | null;
   connectionError: string | null;
   messagesLoading: boolean;
   pingMs: number | null;
@@ -86,6 +162,34 @@ interface StoreState {
   setVolume: (v: number) => void;
   setWatchVolume: (v: number) => void;
   setWatchMuted: (v: boolean) => void;
+  openSettings: (tab?: SettingsSection) => void;
+  openServerSettings: (tab?: 'overview' | 'roles' | 'members') => void;
+  setInputDevice: (deviceId: string) => void;
+  setOutputDevice: (deviceId: string) => void;
+  setCameraDevice: (deviceId: string) => void;
+  setAudioProcessing: (patch: Partial<{ echoCancellation: boolean; noiseSuppression: boolean; autoGainControl: boolean; voiceBitrate: number }>) => void;
+  setMusicDucking: (v: boolean) => void;
+  setMusicDuckLevel: (v: number) => void;
+  setMusicThumbnails: (v: boolean) => void;
+  setAccentTheme: (color: string) => void;
+  setUiZoom: (zoom: number) => void;
+  setPlayerPos: (pos: { x: number; y: number } | null) => void;
+  loadMembers: (serverId?: string) => Promise<void>;
+  setMemberRole: (serverId: string, userId: string, role: 'admin' | 'member') => Promise<boolean>;
+  assignRole: (serverId: string, usernameOrId: string, role: 'admin' | 'member') => Promise<boolean>;
+  updateServerSettings: (serverId: string, patch: { name?: string; description?: string; iconUrl?: string; isPublic?: boolean }) => Promise<boolean>;
+  kickMember: (serverId: string, userId: string) => Promise<boolean>;
+  logoutAccount: () => Promise<void>;
+  setUserVolume: (userId: string, volume: number) => void;
+  toggleUserMute: (userId: string) => void;
+  loadFriends: () => Promise<void>;
+  addFriend: (userId: string) => Promise<void>;
+  removeFriend: (userId: string) => Promise<void>;
+  openUserMenu: (x: number, y: number, user: MenuUser) => void;
+  closeUserMenu: () => void;
+  controlMusic: (action: BotAction, opts?: BotControlOpts) => Promise<void>;
+  openMusicPanel: () => void;
+  openDMWithUser: (userId: string, username?: string) => Promise<void>;
   toggleLeftCollapsed: () => void;
   setRightTab: (tab: 'chat' | 'watch') => void;
   setHoveredRoom: (id: string | null) => void;
@@ -177,15 +281,16 @@ function makeSelfParticipant(user: User, roomId: string, st: StoreState, speakin
 }
 
 function upsertParticipantInRooms(rooms: Room[], p: Participant): Room[] {
+  if (!p.roomId) return rooms;
+  // A user occupies exactly one zone at a time: remove from other zones first so
+  // hopping between moons or surface never shows duplicate positions.
   return rooms.map((r) => {
-    if (r.id !== p.roomId) return r;
-    const exists = r.participants.some((x) => x.userId === p.userId);
-    return {
-      ...r,
-      participants: exists
-        ? r.participants.map((x) => (x.userId === p.userId ? { ...x, ...p } : x))
-        : [...r.participants, p],
-    };
+    const cleaned = r.participants.filter((x) => x.userId !== p.userId);
+    if (r.id !== p.roomId) {
+      return cleaned.length === r.participants.length ? r : { ...r, participants: cleaned };
+    }
+    const prev = r.participants.find((x) => x.userId === p.userId);
+    return { ...r, participants: [...cleaned, prev ? { ...prev, ...p } : p] };
   });
 }
 
@@ -202,6 +307,19 @@ export const useStore = create<StoreState>((set, get) => {
     if (toastTimer) clearTimeout(toastTimer);
     set({ toast: { id: `${Date.now()}`, message, tone } });
     toastTimer = window.setTimeout(() => set({ toast: null }), 5200);
+  }
+
+  function applyLiveAudioSettings() {
+    const s = get();
+    void lk?.applyAudioSettings({
+      inputDeviceId: s.inputDeviceId,
+      outputDeviceId: s.outputDeviceId,
+      cameraDeviceId: s.cameraDeviceId,
+      echoCancellation: s.echoCancellation,
+      noiseSuppression: s.noiseSuppression,
+      autoGainControl: s.autoGainControl,
+      voiceBitrate: s.voiceBitrate,
+    });
   }
 
   function connectRealtimeBridge(http: HttpNebulaClient) {
@@ -240,10 +358,34 @@ export const useStore = create<StoreState>((set, get) => {
       lk?.syncVolumes();
     } else if (event === 'bot.updated' && payload.roomId) {
       set({ botByRoom: { ...state.botByRoom, [payload.roomId]: payload as BotState } });
+    } else if (event === 'server.roles') {
+      const sid = payload.serverId as string;
+      if (sid && sid === state.activeServerId) {
+        void getClient().listMembers(sid).then((members) => set({ members })).catch(() => {});
+      }
+      const tid = payload.targetUserId || payload.userId;
+      if (!tid || tid === state.user?.id) {
+        void getClient().listServers().then((servers) => set({ servers })).catch(() => {});
+      }
+      if (payload.removed && tid === state.user?.id && sid === state.activeServerId) {
+        notify('You were removed from a server you were viewing.', 'info');
+      }
+    } else if (event === 'server.updated') {
+      void getClient().listServers().then((servers) => set({ servers })).catch(() => {});
     } else if (event === 'dm.thread') {
       void getClient().listDMs().then((dms) => set({ dms })).catch(() => {});
     } else if (event === 'dm.call') {
       notify(`${payload.from} is calling you. Open Direct messages to join.`, 'info');
+    } else if (event === 'friend.updated') {
+      const prevIds = new Set(state.friends.map((f) => f.id));
+      void getClient().listFriends().then((friends) => {
+        set({ friends });
+        if (payload.added && payload.actorId && payload.actorId !== get().user?.id) {
+          const added = friends.find((f) => f.id === payload.friendId || f.id === payload.actorId);
+          const name = payload.actorName || added?.displayName || 'Someone';
+          notify(`${name} added you as a friend`, 'success');
+        }
+      }).catch(() => {});
     }
   }
 
@@ -285,7 +427,16 @@ export const useStore = create<StoreState>((set, get) => {
 
   function startPresenceLoop() {
     if (presenceTimer) clearInterval(presenceTimer);
-    presenceTimer = window.setInterval(() => pushPresence(), 15_000);
+    presenceTimer = window.setInterval(() => pushPresence(), 8_000);
+  }
+
+  function loadSocialForUser(u: User | null) {
+    if (!u || u.isGuest) {
+      set({ friends: [] });
+      return;
+    }
+    void getClient().listFriends().then((friends) => set({ friends })).catch(() => {});
+    void getClient().listDMs().then((dms) => set({ dms })).catch(() => {});
   }
 
   async function loadServerData(serverId: string) {
@@ -293,6 +444,8 @@ export const useStore = create<StoreState>((set, get) => {
     const c = getClient();
     const rooms = await c.listRooms(serverId);
     set({ rooms, activeServerId: serverId });
+    // Subscribe to all zones of the server so presence updates across planets & moons arrive live.
+    for (const r of rooms) rt?.subscribeRoom(r.id);
     if (getClient().kind === 'live') {
       getClient().listMembers(serverId).then((members) => set({ members })).catch(() => set({ members: [] }));
     }
@@ -333,6 +486,28 @@ export const useStore = create<StoreState>((set, get) => {
     volume: Number(localStorage.getItem('nebula.volume') || '0.8'),
     watchVolume: Number(localStorage.getItem('nebula.watchVolume') || '0.7'),
     watchMuted: false,
+    musicAudioLoading: false,
+    musicAudioError: null,
+    musicNeedsTap: false,
+    mp3Status: null,
+    inputDeviceId: localStorage.getItem('nebula.inputDeviceId') || '',
+    outputDeviceId: localStorage.getItem('nebula.outputDeviceId') || '',
+    cameraDeviceId: localStorage.getItem('nebula.cameraDeviceId') || '',
+    echoCancellation: localStorage.getItem('nebula.echoCancellation') !== '0',
+    noiseSuppression: localStorage.getItem('nebula.noiseSuppression') !== '0',
+    autoGainControl: localStorage.getItem('nebula.autoGainControl') !== '0',
+    voiceBitrate: Number(localStorage.getItem('nebula.voiceBitrate') || '32'),
+    musicDucking: localStorage.getItem('nebula.musicDucking') !== '0',
+    musicDuckLevel: Number(localStorage.getItem('nebula.musicDuckLevel') || '0.28'),
+    musicThumbnails: localStorage.getItem('nebula.musicThumbnails') !== '0',
+    accentTheme: localStorage.getItem(ACCENT_THEME_KEY) || '#3A9A6C',
+    uiZoom: Number(localStorage.getItem('nebula.uiZoom') || '100'),
+    playerPos: loadPlayerPos(),
+    settingsTab: 'voice',
+    serverSettingsTab: 'overview',
+    userAudioPrefs: loadUserAudioPrefs(),
+    friends: [],
+    userMenu: null,
     connectionError: null,
     messagesLoading: false,
     pingMs: null,
@@ -340,7 +515,7 @@ export const useStore = create<StoreState>((set, get) => {
     deafened: false,
     cameraOn: false,
     screenSharing: false,
-    pushToTalk: false,
+    pushToTalk: localStorage.getItem('nebula.pushToTalk') === '1',
     hotkeys: loadHotkeys(),
     holdingTalk: false,
     speakingSelf: false,
@@ -350,13 +525,15 @@ export const useStore = create<StoreState>((set, get) => {
     mediaError: null,
     stageOpen: false,
     videoStageWanted: false,
-    openModal: { auth: false, serverHub: false, room: false, profile: false, settings: false, startDM: false, members: false },
+    openModal: { auth: false, serverHub: false, room: false, profile: false, settings: false, startDM: false, members: false, serverSettings: false },
     profileUser: null,
     serverHubTab: 'discover',
     serverHubInvite: '',
     toast: null,
 
     boot: async () => {
+      applyAccentTheme(get().accentTheme);
+      applyUiZoom(get().uiZoom);
       const origin = await detectOrigin();
       set({ apiOrigin: origin, booting: true });
       try {
@@ -371,6 +548,7 @@ export const useStore = create<StoreState>((set, get) => {
         if (restored) {
           set({ mode: 'live', user: restored.user, session: restored.session, apiOrigin: http.getOrigin() });
           connectRealtimeBridge(http);
+          loadSocialForUser(restored.user);
           const servers = await http.listServers();
           set({ servers, connectionStatus: 'online', booting: false });
           startPingLoop();
@@ -445,6 +623,7 @@ export const useStore = create<StoreState>((set, get) => {
           activeRoomId: null, messages: {}, botByRoom: {}, viewMode: 'map', activeDMId: null,
           servers: [],
         });
+        loadSocialForUser(auth.user);
         connectRealtimeBridge(http);
         startPresenceLoop();
         startPingLoop();
@@ -488,6 +667,174 @@ export const useStore = create<StoreState>((set, get) => {
     },
     setWatchVolume: (v) => { persistPref('nebula.watchVolume', String(v)); set({ watchVolume: v }); lk?.syncVolumes(); },
     setWatchMuted: (v) => { set({ watchMuted: v }); lk?.syncVolumes(); },
+    openSettings: (tab) => set({ settingsTab: tab || get().settingsTab, openModal: { ...get().openModal, settings: true } }),
+    openServerSettings: (tab) => set({ serverSettingsTab: tab || get().serverSettingsTab, openModal: { ...get().openModal, serverSettings: true } }),
+    setInputDevice: (deviceId) => { persistPref('nebula.inputDeviceId', deviceId); set({ inputDeviceId: deviceId }); applyLiveAudioSettings(); },
+    setOutputDevice: (deviceId) => { persistPref('nebula.outputDeviceId', deviceId); set({ outputDeviceId: deviceId }); applyLiveAudioSettings(); },
+    setCameraDevice: (deviceId) => { persistPref('nebula.cameraDeviceId', deviceId); set({ cameraDeviceId: deviceId }); applyLiveAudioSettings(); },
+    setAudioProcessing: (patch) => {
+      const cur = get();
+      const next = { echoCancellation: cur.echoCancellation, noiseSuppression: cur.noiseSuppression, autoGainControl: cur.autoGainControl, voiceBitrate: cur.voiceBitrate, ...patch };
+      persistPref('nebula.echoCancellation', next.echoCancellation ? '1' : '0');
+      persistPref('nebula.noiseSuppression', next.noiseSuppression ? '1' : '0');
+      persistPref('nebula.autoGainControl', next.autoGainControl ? '1' : '0');
+      persistPref('nebula.voiceBitrate', String(next.voiceBitrate));
+      set(next);
+      applyLiveAudioSettings();
+    },
+    setMusicDucking: (v) => { persistPref('nebula.musicDucking', v ? '1' : '0'); set({ musicDucking: v }); },
+    setMusicDuckLevel: (v) => { persistPref('nebula.musicDuckLevel', String(v)); set({ musicDuckLevel: v }); },
+    setMusicThumbnails: (v) => { persistPref('nebula.musicThumbnails', v ? '1' : '0'); set({ musicThumbnails: v }); },
+    setAccentTheme: (color) => { persistPref(ACCENT_THEME_KEY, color); applyAccentTheme(color); set({ accentTheme: color }); },
+    setUiZoom: (zoom) => { persistPref('nebula.uiZoom', String(zoom)); applyUiZoom(zoom); set({ uiZoom: zoom }); },
+    setPlayerPos: (pos) => {
+      if (pos) persistPref('nebula.playerPos', JSON.stringify(pos));
+      else { try { localStorage.removeItem('nebula.playerPos'); } catch { /* ignore */ } }
+      set({ playerPos: pos });
+    },
+    loadMembers: async (serverId) => {
+      const sid = serverId || get().activeServerId;
+      if (!sid || getClient().kind !== 'live') return;
+      try { const members = await getClient().listMembers(sid); set({ members }); } catch { /* ignore */ }
+    },
+    setMemberRole: async (serverId, userId, role) => {
+      try {
+        const items = await getClient().setMemberRole(serverId, userId, role);
+        if (get().activeServerId === serverId) set({ members: items });
+        if (userId === get().user?.id) {
+          const servers = await getClient().listServers().catch(() => get().servers);
+          set({ servers });
+        }
+        notify(role === 'admin' ? 'Member promoted to Admin' : 'Member set to Member', 'success');
+        return true;
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Could not update role.', 'error');
+        return false;
+      }
+    },
+    assignRole: async (serverId, usernameOrId, role) => {
+      try {
+        const items = await getClient().assignRole(serverId, { usernameOrId: usernameOrId.trim().replace(/^@/, ''), role });
+        if (get().activeServerId === serverId) set({ members: items });
+        notify(`${usernameOrId.replace(/^@/, '')} is now ${role === 'admin' ? 'an Admin' : 'a Member'}`, 'success');
+        return true;
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Could not assign role.', 'error');
+        return false;
+      }
+    },
+    updateServerSettings: async (serverId, patch) => {
+      try {
+        const updated = await getClient().updateServer(serverId, patch);
+        set({ servers: get().servers.map((sv) => (sv.id === serverId ? { ...sv, ...updated } : sv)) });
+        notify('Server settings saved', 'success');
+        return true;
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Could not update server.', 'error');
+        return false;
+      }
+    },
+    kickMember: async (serverId, userId) => {
+      try {
+        await getClient().kickMember(serverId, userId);
+        await get().loadMembers(serverId);
+        notify('Member removed from server', 'info');
+        return true;
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Could not remove member.', 'error');
+        return false;
+      }
+    },
+    logoutAccount: async () => {
+      if (lk) { await lk.disconnect().catch(() => {}); lk = null; lkPlanetId = null; }
+      await getClient().logout().catch(() => {});
+      if (getClient().kind === 'live') getLiveClient().clearTokens();
+      rt?.close(); rt = null;
+      set({
+        user: null, session: null, friends: [], dms: [], messages: {}, botByRoom: {},
+        activeRoomId: null, activeServerId: null, rooms: [], servers: [], liveKitConnected: false,
+        openModal: { ...get().openModal, settings: false, profile: false },
+      });
+      await get().boot();
+    },
+    setUserVolume: (userId, volume) => {
+      const clean = Math.max(0, Math.min(2, Number.isFinite(volume) ? volume : 1));
+      const prev = get().userAudioPrefs[userId] || { volume: 1, muted: false };
+      const nextPrefs = { ...get().userAudioPrefs, [userId]: { ...prev, volume: clean } };
+      persistPref('nebula.userAudioPrefs', JSON.stringify(nextPrefs));
+      set({ userAudioPrefs: nextPrefs });
+      lk?.syncVolumes();
+    },
+    toggleUserMute: (userId) => {
+      const prev = get().userAudioPrefs[userId] || { volume: 1, muted: false };
+      const nextPrefs = { ...get().userAudioPrefs, [userId]: { ...prev, muted: !prev.muted } };
+      persistPref('nebula.userAudioPrefs', JSON.stringify(nextPrefs));
+      set({ userAudioPrefs: nextPrefs });
+      lk?.syncVolumes();
+    },
+    loadFriends: async () => {
+      if (get().user?.isGuest) { set({ friends: [] }); return; }
+      try {
+        const friends = await getClient().listFriends();
+        set({ friends });
+      } catch { /* ignore */ }
+    },
+    addFriend: async (userId) => {
+      if (get().user?.isGuest) {
+        notify('Sign in with an account to add friends.', 'info');
+        set({ openModal: { ...get().openModal, auth: true } });
+        return;
+      }
+      try {
+        const friends = await getClient().addFriend(userId);
+        set({ friends });
+        notify('Added to friends', 'success');
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Could not add friend.', 'error');
+      }
+    },
+    removeFriend: async (userId) => {
+      try {
+        const friends = await getClient().removeFriend(userId);
+        set({ friends });
+        notify('Removed from friends', 'info');
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Could not remove friend.', 'error');
+      }
+    },
+    openUserMenu: (x, y, user) => set({ userMenu: { x, y, user } }),
+    closeUserMenu: () => { if (get().userMenu) set({ userMenu: null }); },
+    openMusicPanel: () => {
+      persistPref('nebula.rightTab', 'watch');
+      set({ viewMode: 'map', rightTab: 'watch', rightOpen: true });
+    },
+    controlMusic: async (action, opts) => {
+      const activeRoomId = get().activeRoomId;
+      if (!activeRoomId) return;
+      try {
+        const st = await getClient().botControl(activeRoomId, action, opts);
+        set({ botByRoom: { ...get().botByRoom, [activeRoomId]: st } });
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Playback control failed', 'error');
+      }
+    },
+    openDMWithUser: async (userId, username) => {
+      if (get().user?.isGuest) {
+        notify('Private messages require an account.', 'info');
+        set({ openModal: { ...get().openModal, auth: true }, userMenu: null });
+        return;
+      }
+      try {
+        const t = await getClient().openDM({ userId, username });
+        const dms = await getClient().listDMs().catch(() => [t]);
+        set({ dms, viewMode: 'dm', activeDMId: t.id, rightOpen: false, userMenu: null, openModal: { ...get().openModal, startDM: false } });
+        rt?.subscribeDM(t.id);
+        const messages = await getClient().listDMMessages(t.id);
+        set({ messages: { ...get().messages, [`dm:${t.id}`]: messages } });
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Could not open conversation.', 'error');
+      }
+    },
     toggleLeftCollapsed: () => {
       const v = !get().leftCollapsed;
       persistPref('nebula.leftCollapsed', v ? '1' : '0');
@@ -502,7 +849,14 @@ export const useStore = create<StoreState>((set, get) => {
       if (!sid) return;
       try {
         const rooms = await getClient().listRooms(sid);
-        set({ rooms });
+        // Preserve live WebSocket presence arrays so a slower REST snapshot never
+        // overwrites fresher room movement. Only static room metadata is refreshed.
+        const prev = get().rooms;
+        const merged = rooms.map((r) => {
+          const existing = prev.find((x) => x.id === r.id);
+          return existing ? { ...r, participants: existing.participants } : r;
+        });
+        set({ rooms: merged });
       } catch (e) {
         if (e instanceof ApiError && e.status === 403) return;
       }
@@ -686,13 +1040,19 @@ export const useStore = create<StoreState>((set, get) => {
             if (isBot) {
               const activePid = st2.activeRoomId ? planetIdForZone(st2.rooms, st2.activeRoomId) : null;
               const speechActive = st2.speakingSelf || st2.rooms.some((r) => (r.id === st2.activeRoomId || r.parentId === activePid) && r.participants.some((p) => p.speaking));
-              return { muted: st2.watchMuted, deafened: st2.deafened, volume: st2.watchVolume * (speechActive ? 0.28 : 1) };
+              return { muted: st2.watchMuted || st2.deafened, deafened: st2.deafened, volume: st2.watchVolume * (speechActive && st2.musicDucking ? st2.musicDuckLevel : 1) };
             }
-            return { muted: st2.deafened, deafened: st2.deafened, volume: st2.volume };
+            const up = st2.userAudioPrefs[identity];
+            return { muted: st2.deafened || Boolean(up?.muted), deafened: st2.deafened, volume: st2.volume * (up ? up.volume : 1) };
           });
           session.setAudioFilter(makeFilter(parentPlanetId));
           lk = session;
           lkPlanetId = parentPlanetId;
+          await session.applyAudioSettings({
+            inputDeviceId: get().inputDeviceId, outputDeviceId: get().outputDeviceId,
+            echoCancellation: get().echoCancellation, noiseSuppression: get().noiseSuppression,
+            autoGainControl: get().autoGainControl, voiceBitrate: get().voiceBitrate,
+          });
           await session.connect(tok.url, tok.token, !get().muted && !get().pushToTalk, myZoneMeta);
           if (get().activeRoomId) {
             set({ liveKitConnected: true });
@@ -839,6 +1199,16 @@ export const useStore = create<StoreState>((set, get) => {
         return;
       }
       try {
+        const looksUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(usernameOrId.trim());
+        if (looksUUID) {
+          const t = await getClient().openDM({ userId: usernameOrId.trim() });
+          const dms = await getClient().listDMs().catch(() => [t]);
+          set({ dms, viewMode: 'dm', activeDMId: t.id, openModal: { ...get().openModal, startDM: false } });
+          rt?.subscribeDM(t.id);
+          const messages = await getClient().listDMMessages(t.id);
+          set({ messages: { ...get().messages, [`dm:${t.id}`]: messages } });
+          return;
+        }
         const users = await getClient().searchUsers(usernameOrId);
         const targetId = users.find((u) => u.id === usernameOrId || u.username.toLowerCase() === usernameOrId.toLowerCase())?.id || users[0]?.id;
         const t = await getClient().openDM(targetId ? { userId: targetId } : { username: usernameOrId });
@@ -891,7 +1261,15 @@ export const useStore = create<StoreState>((set, get) => {
           onError: (msg) => notify(msg, 'error'),
         });
         lk = session;
-        session.setAudioMetaResolver(() => ({ muted: get().deafened, deafened: get().deafened, edge: false, volume: get().volume }));
+        session.setAudioMetaResolver((identity) => {
+          const up = get().userAudioPrefs[identity];
+          return { muted: get().deafened || Boolean(up?.muted), deafened: get().deafened, volume: get().volume * (up ? up.volume : 1) };
+        });
+        await session.applyAudioSettings({
+          inputDeviceId: get().inputDeviceId, outputDeviceId: get().outputDeviceId,
+          echoCancellation: get().echoCancellation, noiseSuppression: get().noiseSuppression,
+          autoGainControl: get().autoGainControl, voiceBitrate: get().voiceBitrate,
+        });
         await session.connect(tok.url, tok.token, !get().muted);
         if (video) await session.setCamera(true);
         set({ liveKitConnected: true, cameraOn: video, stageOpen: true, viewMode: 'dm', activeDMId: dmId });
@@ -948,7 +1326,10 @@ export const useStore = create<StoreState>((set, get) => {
         rt?.close();
         connectRealtimeBridge(http);
         set({ user, session, dms: [] });
-        if (!user.isGuest) set({ dms: await http.listDMs() });
+        if (!user.isGuest) {
+          set({ dms: await http.listDMs() });
+          loadSocialForUser(user);
+        }
         const servers = await http.listServers();
         set({ servers });
       }
@@ -972,6 +1353,7 @@ export const useStore = create<StoreState>((set, get) => {
         connectRealtimeBridge(http);
         const servers = await http.listServers();
         set({ user: resp.user, session: resp.session, servers, openModal: { ...get().openModal, auth: false }, mode: 'live' });
+        loadSocialForUser(resp.user);
       }
       await loadServerData(get().servers[0].id);
       await enterInitialRoom();

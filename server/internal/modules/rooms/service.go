@@ -181,12 +181,19 @@ func (s *Service) Create(ctx context.Context, userID string, isGuest bool, serve
 	if isGuest {
 		return Room{}, apperror.ErrGuestLimit("Guests cannot create planets.")
 	}
-	var isMember bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM server_members WHERE server_id=$1 AND user_id=$2)`, serverID, userID).Scan(&isMember); err != nil {
+	var canCreate bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM servers sv
+		WHERE sv.id=$1 AND (
+			sv.owner_id=$2
+			OR EXISTS(SELECT 1 FROM server_members sm WHERE sm.server_id=sv.id AND sm.user_id=$2 AND sm.role='admin')
+			OR EXISTS(SELECT 1 FROM users u WHERE u.id=$2 AND u.is_superuser=TRUE AND u.is_guest=FALSE)
+		)
+	)`, serverID, userID).Scan(&canCreate); err != nil {
 		return Room{}, err
 	}
-	if !isMember {
-		return Room{}, apperror.ErrForbidden("Only server members can create planets.")
+	if !canCreate {
+		return Room{}, apperror.ErrForbidden("Only server admins can create planets.")
 	}
 	name = strings.TrimSpace(name)
 	if len([]rune(name)) < 2 || len([]rune(name)) > 48 {
@@ -317,4 +324,38 @@ func (s *Service) VoiceToken(ctx context.Context, userID, username, displayName,
 		RoomID: zoneID, ZoneID: zoneID, ParentPlanetID: parentPlanetID, ZoneKind: zoneKind,
 		Identity: userID, IsGuest: isGuest,
 	}, nil
+}
+
+// Delete removes a planet (and cascades to its moons, chats and queues). Admins/superusers only.
+func (s *Service) Delete(ctx context.Context, userID string, isGuest bool, roomID string) error {
+	if isGuest {
+		return apperror.ErrGuestLimit("Guests cannot delete planets.")
+	}
+	var serverID string
+	var isMoon bool
+	err := s.pool.QueryRow(ctx, `SELECT server_id, (parent_id IS NOT NULL) FROM rooms WHERE id=$1`, roomID).Scan(&serverID, &isMoon)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apperror.ErrNotFound("Planet")
+	}
+	if err != nil {
+		return err
+	}
+	if isMoon {
+		return apperror.ErrValidation("Moons belong to their planet; delete the planet instead.")
+	}
+	var ok bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM servers sv WHERE sv.id=$1 AND (
+			sv.owner_id=$2
+			OR EXISTS(SELECT 1 FROM server_members sm WHERE sm.server_id=sv.id AND sm.user_id=$2 AND sm.role='admin')
+			OR EXISTS(SELECT 1 FROM users u WHERE u.id=$2 AND u.is_superuser=TRUE)
+		)
+	)`, serverID, userID).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return apperror.ErrForbidden("Only server admins can delete planets.")
+	}
+	_, err = s.pool.Exec(ctx, `DELETE FROM rooms WHERE id=$1`, roomID)
+	return err
 }

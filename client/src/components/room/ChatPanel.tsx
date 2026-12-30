@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Send, Hash, Paperclip, MessageSquare } from 'lucide-react';
 import { useStore } from '@/store/useStore';
 import { Avatar } from '@/components/ui/avatar';
+import { openUserMenuAt } from '@/components/user/UserContextMenu';
 import { formatTime } from '@/lib/utils';
 
 function renderBody(body: string) {
@@ -82,12 +83,12 @@ export function ChatPanel({ compact = false }: { compact?: boolean }) {
         )}
         {messages.map((m) => (
           <div key={m.id} className="group flex gap-2">
-            <button onClick={() => openProfile({ ...m.author, customStatus: m.author.customStatus || '' })} className="mt-0.5 rounded-full focus-visible:outline-accent" aria-label={`View ${m.author.displayName}'s profile`}>
+            <button onClick={() => openProfile({ ...m.author, customStatus: m.author.customStatus || '' })} onContextMenu={(e) => { e.preventDefault(); openUserMenuAt(e.clientX, e.clientY, { userId: m.author.id, username: m.author.username, displayName: m.author.displayName, avatarUrl: m.author.avatarUrl, accentColor: m.author.accentColor, isGuest: m.author.isGuest }); }} className="mt-0.5 rounded-full focus-visible:outline-accent" aria-label={`View ${m.author.displayName}'s profile`}>
               <Avatar name={m.author.displayName} avatarUrl={m.author.avatarUrl} accentColor={m.author.accentColor} size="sm" isGuest={m.author.isGuest} />
             </button>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-1.5">
-                <button onClick={() => openProfile(m.author)} className="text-xs font-semibold hover:underline" style={{ color: m.author.accentColor || '#E8ECE6' }}>
+                <button onClick={() => openProfile(m.author)} onContextMenu={(e) => { e.preventDefault(); openUserMenuAt(e.clientX, e.clientY, { userId: m.author.id, username: m.author.username, displayName: m.author.displayName, avatarUrl: m.author.avatarUrl, accentColor: m.author.accentColor, isGuest: m.author.isGuest }); }} className="text-xs font-semibold hover:underline" style={{ color: m.author.accentColor || '#E8ECE6' }}>
                   {m.author.displayName}
                 </button>
                 {m.author.isGuest && <span className="rounded bg-amber-400/15 px-1 text-[9px] font-semibold text-amber-300">GUEST</span>}

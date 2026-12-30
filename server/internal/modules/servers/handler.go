@@ -127,3 +127,105 @@ func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
 	}
 	apperror.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
+
+func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
+	p, _ := middleware.PrincipalFrom(r.Context())
+	var req UpdateServerRequest
+	if !middleware.DecodeJSON(w, r, &req, 32<<10) {
+		return
+	}
+	srv, err := h.svc.UpdateServer(r.Context(), p.UserID, chi.URLParam(r, "id"), req)
+	if err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, RedactInvite(srv, p.UserID))
+}
+
+func (h *Handler) SetRole(w http.ResponseWriter, r *http.Request) {
+	p, _ := middleware.PrincipalFrom(r.Context())
+	var req struct {
+		Role string `json:"role"`
+	}
+	if !middleware.DecodeJSON(w, r, &req, 16<<10) {
+		return
+	}
+	items, err := h.svc.SetMemberRole(r.Context(), p.UserID, chi.URLParam(r, "id"), chi.URLParam(r, "userId"), req.Role)
+	if err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) AssignRole(w http.ResponseWriter, r *http.Request) {
+	p, _ := middleware.PrincipalFrom(r.Context())
+	var req struct {
+		UserID       string `json:"userId"`
+		Username     string `json:"username"`
+		UsernameOrID string `json:"usernameOrId"`
+		Role         string `json:"role"`
+	}
+	if !middleware.DecodeJSON(w, r, &req, 16<<10) {
+		return
+	}
+	refID := req.UserID
+	if refID == "" {
+		refID = req.UsernameOrID
+	}
+	uname := req.Username
+	items, err := h.svc.AssignRole(r.Context(), p.UserID, chi.URLParam(r, "id"), refID, uname, req.Role)
+	if err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) KickMember(w http.ResponseWriter, r *http.Request) {
+	p, _ := middleware.PrincipalFrom(r.Context())
+	if err := h.svc.KickMember(r.Context(), p.UserID, chi.URLParam(r, "id"), chi.URLParam(r, "userId")); err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) SetSuperuser(w http.ResponseWriter, r *http.Request) {
+	p, _ := middleware.PrincipalFrom(r.Context())
+	var req struct {
+		UserID       string `json:"userId"`
+		Username     string `json:"username"`
+		UsernameOrID string `json:"usernameOrId"`
+		IsSuperuser  bool   `json:"isSuperuser"`
+	}
+	if !middleware.DecodeJSON(w, r, &req, 16<<10) {
+		return
+	}
+	u, err := h.svc.SetSuperuser(r.Context(), p.UserID, req.UsernameOrID, req.UserID, req.Username, req.IsSuperuser)
+	if err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, u)
+}
+
+func (h *Handler) Superusers(w http.ResponseWriter, r *http.Request) {
+	p, _ := middleware.PrincipalFrom(r.Context())
+	items, err := h.svc.ListSuperusers(r.Context(), p.UserID)
+	if err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) AllServers(w http.ResponseWriter, r *http.Request) {
+	p, _ := middleware.PrincipalFrom(r.Context())
+	items, err := h.svc.ListAllServers(r.Context(), p.UserID)
+	if err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}

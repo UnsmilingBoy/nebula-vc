@@ -5,16 +5,22 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/switch';
+import { openUserMenuAt } from '@/components/user/UserContextMenu';
 import { useStore } from '@/store/useStore';
 import { getClient } from '@/services/runtime';
 import type { ServerMember, User } from '@/types/models';
 import { cn } from '@/lib/utils';
+import { canChangeTargetRole, canManageServer } from '@/services/server-permissions';
+import { Shield } from 'lucide-react';
 
 export function RoomModal() {
   const open = useStore((s) => s.openModal.room);
   const setModal = useStore((s) => s.setModal);
   const user = useStore((s) => s.user);
   const createRoom = useStore((s) => s.createRoom);
+  const servers = useStore((s) => s.servers);
+  const activeServerId = useStore((s) => s.activeServerId);
+  const activeServer = servers.find((s) => s.id === activeServerId);
   const [name, setName] = useState('');
   const [topic, setTopic] = useState('');
   const [moons, setMoons] = useState<[string, string, string]>(['Io', 'Europa', 'Ganymede']);
@@ -44,6 +50,12 @@ export function RoomModal() {
             <p className="text-sm font-semibold text-ink">Guests cannot create planets</p>
             <p className="mt-1 text-xs text-muted">Create a free account to add permanent planets and moons to a server.</p>
             <Button className="mt-3" onClick={() => { setModal('room', false); setModal('auth', true); }}>Unlock with account</Button>
+          </div>
+        ) : activeServer && !canManageServer(activeServer, user) ? (
+          <div className="rounded-panel border border-white/[0.07] bg-raised/40 p-4 text-center">
+            <Lock className="mx-auto mb-2 h-6 w-6 text-muted" />
+            <p className="text-sm font-semibold text-ink">Admins only</p>
+            <p className="mt-1 text-xs text-muted">Only server admins (and the superuser) can create planets on {activeServer.name}.</p>
           </div>
         ) : (
           <form onSubmit={async (e) => {
@@ -77,43 +89,83 @@ export function MembersModal() {
   const open = useStore((s) => s.openModal.members);
   const setModal = useStore((s) => s.setModal);
   const activeServerId = useStore((s) => s.activeServerId);
+  const servers = useStore((s) => s.servers);
+  const me = useStore((s) => s.user);
   const members = useStore((s) => s.members);
+  const openServerSettings = useStore((s) => s.openServerSettings);
+  const setMemberRole = useStore((s) => s.setMemberRole);
   const [items, setItems] = useState<ServerMember[]>([]);
   const [error, setError] = useState('');
+
+  const server = servers.find((s) => s.id === activeServerId);
 
   useEffect(() => {
     if (!open || !activeServerId) return;
     setItems(members);
     setError('');
     getClient().listMembers(activeServerId).then(setItems).catch((e) => setError(e instanceof Error ? e.message : 'Could not load members'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeServerId]);
+
+  useEffect(() => { if (open) setItems(members); }, [members, open]);
+
+  const changeRole = async (m: ServerMember, role: 'admin' | 'member') => {
+    if (!server) return;
+    const ok = await setMemberRole(server.id, m.userId, role);
+    if (ok) setItems(await getClient().listMembers(server.id).catch(() => items));
+  };
 
   return (
     <Dialog open={open} onOpenChange={(v) => setModal('members', v)}>
-      <DialogContent className="w-[min(480px,calc(100vw-32px))]">
-        <DialogHeader><DialogTitle className="flex items-center gap-2"><Users className="h-5 w-5 text-accent" /> Server members</DialogTitle><DialogDescription>People with a permanent membership on this server.</DialogDescription></DialogHeader>
+      <DialogContent className="w-[min(500px,calc(100vw-32px))]">
+        <DialogHeader><DialogTitle className="flex items-center gap-2"><Users className="h-5 w-5 text-accent" /> Server members</DialogTitle><DialogDescription>People with a permanent membership on this server and their roles.</DialogDescription></DialogHeader>
         {error && <p className="rounded-lg bg-amber-400/10 p-2.5 text-xs text-amber-200">{error}</p>}
         <div className="max-h-80 space-y-1.5 overflow-y-auto">
-          {items.map((m) => (
-            <button
-              key={m.userId}
-              onClick={() => {
-                setModal('members', false);
-                getClient().getUser(m.userId).then((u) => useStore.getState().openProfile(u)).catch(() => {
-                  useStore.getState().openProfile({ id: m.userId, username: m.username, displayName: m.displayName, avatarUrl: m.avatarUrl, accentColor: m.accentColor, customStatus: m.customStatus, bannerUrl: '', bio: '', pronouns: '', isGuest: false, lastSeenAt: new Date().toISOString(), createdAt: new Date().toISOString() });
-                });
-              }}
-              className="flex w-full items-center gap-3 rounded-control p-2 text-left hover:bg-white/5"
-            >
-              <Avatar name={m.displayName} avatarUrl={m.avatarUrl} accentColor={m.accentColor} size="sm" />
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium text-ink">{m.displayName} <span className="text-muted font-normal">@{m.username}</span></p>
-                <p className="truncate text-[11px] text-muted">{m.customStatus || 'Online on server'}</p>
+          {items.map((m) => {
+            const locked = !server || !canChangeTargetRole(server, me, m);
+            return (
+              <div key={m.userId} className="flex items-center gap-3 rounded-control border border-white/[0.04] bg-white/[0.02] p-2" data-testid={`member-modal-row-${m.username}`}>
+                <button
+                  onContextMenu={(e) => { e.preventDefault(); openUserMenuAt(e.clientX, e.clientY, { ...m, isGuest: false }); }}
+                  onClick={() => {
+                    setModal('members', false);
+                    getClient().getUser(m.userId).then((u) => useStore.getState().openProfile(u)).catch(() => {
+                      useStore.getState().openProfile({ id: m.userId, username: m.username, displayName: m.displayName, avatarUrl: m.avatarUrl, accentColor: m.accentColor, customStatus: m.customStatus, bannerUrl: '', bio: '', pronouns: '', isGuest: false, lastSeenAt: new Date().toISOString(), createdAt: new Date().toISOString() });
+                    });
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                >
+                  <Avatar name={m.displayName} avatarUrl={m.avatarUrl} accentColor={m.accentColor} size="sm" />
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-medium text-ink">{m.displayName} <span className="text-muted font-normal">@{m.username}</span></p>
+                    <p className="truncate text-[11px] text-muted">{m.isOwner ? 'Server creator' : m.customStatus || 'Member'}</p>
+                  </div>
+                </button>
+                {locked ? (
+                  <div className="flex items-center gap-1.5">
+                    {m.role !== 'member' && <Badge tone="accent">{m.role === 'admin' ? 'Admin' : m.role}</Badge>}
+                    {m.role === 'member' && <Badge tone="neutral">Member</Badge>}
+                  </div>
+                ) : (
+                  <select
+                    value={m.role === 'admin' ? 'admin' : 'member'}
+                    onChange={(e) => void changeRole(m, e.target.value as 'admin' | 'member')}
+                    className={cn('h-8 rounded-lg border px-2 text-xs font-medium', m.role === 'admin' ? 'border-accent/35 bg-accent/10 text-accent' : 'border-white/[0.09] bg-bg text-ink')}
+                    aria-label={`Role for ${m.displayName}`}
+                  >
+                    <option value="admin">Admin</option>
+                    <option value="member">Member</option>
+                  </select>
+                )}
               </div>
-              {m.role !== 'member' && <Badge tone={m.role === 'owner' ? 'accent' : 'neutral'}>{m.role}</Badge>}
-            </button>
-          ))}
+            );
+          })}
           {!items.length && !error && <p className="py-4 text-center text-xs text-muted">Loading member list...</p>}
+        </div>
+        <div className="mt-3 flex justify-end">
+          <Button size="sm" variant="outline" onClick={() => { setModal('members', false); openServerSettings('roles'); }} data-testid="members-open-roles-page">
+            <Shield className="h-3.5 w-3.5" /> Roles & permissions
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

@@ -24,7 +24,9 @@ if [ "$(id -u)" = "0" ] && [ "$(swapon --show --noheadings 2>/dev/null | wc -l)"
   sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
 fi
 
-chmod +x server-bin/nebula-api
+for f in server-bin/nebula-api server-bin/qjs server-bin/yt-dlp server-bin/ffmpeg; do
+  [ ! -f "$f" ] || chmod +x "$f"
+done
 echo "Pulling container images (no local builds)..."
 docker compose pull -q
 docker compose up -d

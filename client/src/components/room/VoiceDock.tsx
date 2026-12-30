@@ -1,13 +1,7 @@
-import { useEffect } from 'react';
 import { Mic, MicOff, Headphones, HeadphoneOff, MonitorUp, PhoneOff, Video, Radio, Orbit, Globe2 } from 'lucide-react';
 import { useStore } from '@/store/useStore';
 import { formatHotkey } from '@/services/hotkeys';
 import { cn } from '@/lib/utils';
-
-function isTypingTarget() {
-  const el = document.activeElement;
-  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable);
-}
 
 export function VoiceDock() {
   const {
@@ -18,40 +12,6 @@ export function VoiceDock() {
   const active = rooms.find((r) => r.id === activeRoomId);
   const parentPlanet = active ? (active.parentId ? rooms.find((r) => r.id === active.parentId) : active) : undefined;
   const isMoon = Boolean(active?.parentId);
-
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (isTypingTarget() || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (document.querySelector('[role="dialog"][data-state="open"]')) return;
-      const hk = useStore.getState().hotkeys;
-      if (e.code === hk.mute && !e.repeat) {
-        e.preventDefault();
-        void setMuted(!useStore.getState().muted);
-      } else if (e.code === hk.deafen && !e.repeat) {
-        e.preventDefault();
-        void setDeafened(!useStore.getState().deafened);
-      } else if (e.code === hk.pushToTalk && !e.repeat && useStore.getState().pushToTalk) {
-        e.preventDefault();
-        setHoldingTalk(true);
-      }
-    };
-    const up = (e: KeyboardEvent) => {
-      if (e.code === useStore.getState().hotkeys.pushToTalk && useStore.getState().holdingTalk) {
-        setHoldingTalk(false);
-      }
-    };
-    const blur = () => {
-      if (useStore.getState().holdingTalk) setHoldingTalk(false);
-    };
-    window.addEventListener('keydown', down);
-    window.addEventListener('keyup', up);
-    window.addEventListener('blur', blur);
-    return () => {
-      window.removeEventListener('keydown', down);
-      window.removeEventListener('keyup', up);
-      window.removeEventListener('blur', blur);
-    };
-  }, [setMuted, setDeafened, setHoldingTalk]);
 
   const micActive = !muted && !deafened && (!pushToTalk || holdingTalk);
   const muteKeyLabel = formatHotkey(hotkeys.mute);

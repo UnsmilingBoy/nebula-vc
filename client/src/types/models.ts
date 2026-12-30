@@ -9,6 +9,7 @@ export interface User {
   customStatus: string;
   accentColor: string;
   isGuest: boolean;
+  isSuperuser?: boolean;
   guestExpiresAt?: string | null;
   lastSeenAt: string;
   createdAt: string;
@@ -114,6 +115,16 @@ export interface BotState {
   skipVotes: number;
   skipNeeded: number;
   updatedAt: number;
+  repeatMode?: 'off' | 'all' | 'one';
+  shuffle?: boolean;
+}
+
+export interface MP3Status {
+  videoId?: string;
+  state: 'idle' | 'queued' | 'converting' | 'ready' | 'error';
+  message?: string;
+  sizeBytes?: number;
+  cached?: boolean;
 }
 
 export interface SearchResultItem {
@@ -147,6 +158,8 @@ export interface ServerMember {
   accentColor: string;
   customStatus: string;
   role: string;
+  isSuperuser?: boolean;
+  isOwner?: boolean;
   joinedAt: string;
 }
 

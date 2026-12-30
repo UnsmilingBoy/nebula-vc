@@ -108,6 +108,14 @@ func (s *PresenceStore) List(ctx context.Context, roomID string) ([]Participant,
 	return out, nil
 }
 
+func (s *PresenceStore) IsOnline(ctx context.Context, userID string) bool {
+	if s == nil || s.rdb == nil || userID == "" {
+		return false
+	}
+	n, err := s.rdb.SCard(ctx, userRoomsKey(userID)).Result()
+	return err == nil && n > 0
+}
+
 func (s *PresenceStore) LeaveAll(ctx context.Context, userID string) []string {
 	roomIDs, err := s.rdb.SMembers(ctx, userRoomsKey(userID)).Result()
 	if err != nil || len(roomIDs) == 0 {

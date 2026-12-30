@@ -33,5 +33,7 @@ type Member struct {
 	AccentColor  string    `json:"accentColor"`
 	CustomStatus string    `json:"customStatus"`
 	Role         string    `json:"role"`
+	IsSuperuser  bool      `json:"isSuperuser"`
+	IsOwner      bool      `json:"isOwner"`
 	JoinedAt     time.Time `json:"joinedAt"`
 }

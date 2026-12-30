@@ -36,7 +36,28 @@ if [ ! -s scripts/cache/cacert.pem ]; then
   curl -sL -o scripts/cache/cacert.pem "https://curl.se/ca/cacert.pem"
 fi
 cp scripts/cache/cacert.pem release/nebula-lowram/server-bin/ca-bundle.crt
-chmod +x release/nebula-lowram/server-bin/yt-dlp
+
+if [ ! -s scripts/cache/qjs-linux-x86_64 ]; then
+  echo "Downloading QuickJS-ng static Linux binary (one-time cache, 2.8MB)..."
+  mkdir -p scripts/cache
+  curl -fL --retry 2 -o scripts/cache/qjs-linux-x86_64 "https://github.com/quickjs-ng/quickjs/releases/download/v0.19.0/qjs-linux-x86_64"
+fi
+cp scripts/cache/qjs-linux-x86_64 release/nebula-lowram/server-bin/qjs
+
+if [ ! -s scripts/cache/ffmpeg-linux-amd64 ]; then
+  echo "Downloading static Linux ffmpeg (one-time cache)..."
+  mkdir -p scripts/cache
+  curl -fL --retry 2 -o scripts/cache/ffmpeg-linux.tar.xz "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
+  python - <<'PYF'
+import tarfile
+t = tarfile.open('scripts/cache/ffmpeg-linux.tar.xz')
+m = [x for x in t.getmembers() if x.name.endswith('/ffmpeg') and x.isfile()][0]
+with t.extractfile(m) as src, open('scripts/cache/ffmpeg-linux-amd64', 'wb') as dst:
+    dst.write(src.read())
+PYF
+fi
+cp scripts/cache/ffmpeg-linux-amd64 release/nebula-lowram/server-bin/ffmpeg
+chmod +x release/nebula-lowram/server-bin/yt-dlp release/nebula-lowram/server-bin/qjs release/nebula-lowram/server-bin/ffmpeg
 
 echo "3/4 Copying low-RAM runtime config..."
 cp deploy/lowram/docker-compose.yml release/nebula-lowram/docker-compose.yml
@@ -86,10 +107,63 @@ Notes:
 - Project name is "nebula", so existing Postgres volume nebula_pgdata and Caddy certs in nebula_caddydata are reused.
   Stop the old stack first from its folder: docker compose -f docker-compose.yml -f deploy/docker-compose.caddy.yml down
   (do NOT pass -v to down, so data volumes are not deleted).
-- Python/FFmpeg bot worker and TURN relay are omitted to stay well inside 1 GB RAM.
+- Python/FFmpeg bot worker is omitted to stay well inside 1 GB RAM. LiveKit TURN stays on loopback/TURN range above.
+- MP3-only YouTube music: user picks music from YouTube search -> server converts it to real MP3 files (yt-dlp + bundled static
+  ffmpeg + QuickJS) cached on disk (/data/mp3 volume) and serves audio/mpeg with Range seek to all listeners in the room.
+  Zero YouTube iframes / video bytes -> no YouTube captcha or sign-in prompts. Optional .env overrides:
+  SUPERUSER_USERNAMES=yourusername (instance superuser who can grant admin/member roles on any server),
+  YT_DLP_EXTRA_ARGS="--cookies /path/to/cookies.txt" (mount cookie file too), PIPED_API_URLS="https://pipedapi.example.org".
 - Desktop app: connect to https://YOUR_PUBLIC_DOMAIN (NOT :8080 and NOT the rtc. subdomain).
 TXT
 
-echo "4/4 Packing release/nebula-lowram-bundle.tar.gz..."
-tar -czf release/nebula-lowram-bundle.tar.gz -C release nebula-lowram
+echo "4/4 Packing release/nebula-lowram-bundle.tar.gz (with explicit POSIX 0755 modes for binaries)..."
+# On Windows, MSYS tar records NTFS files as 0644 (non-executable) even after chmod +x,
+# which breaks bind-mounted binaries on Linux with "permission denied". Pack via Python
+# tarfile with explicit POSIX modes so tar -xzf on Linux always writes executable files.
+python - <<'PY'
+import os, tarfile
+
+root = 'release/nebula-lowram'
+out = 'release/nebula-lowram-bundle.tar.gz'
+exec_names = {'nebula-api', 'qjs', 'yt-dlp', 'ffmpeg', 'start.sh'}
+
+def norm_lf(path):
+    with open(path, 'rb') as f:
+        data = f.read()
+    data = data.replace(b'\r\n', b'\n')
+    with open(path, 'wb') as f:
+        f.write(data)
+
+for name in ('start.sh',):
+    norm_lf(os.path.join(root, name))
+
+with tarfile.open(out, 'w:gz', format=tarfile.PAX_FORMAT) as tf:
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        filenames.sort()
+        rel_dir = os.path.relpath(dirpath, 'release')
+        ti_dir = tf.gettarinfo(dirpath, arcname=rel_dir.replace(os.sep, '/'))
+        ti_dir.mode = 0o755
+        ti_dir.uid, ti_dir.gid = 0, 0
+        ti_dir.uname, ti_dir.gname = 'root', 'root'
+        tf.addfile(ti_dir)
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            arc = os.path.join(rel_dir, fn).replace(os.sep, '/')
+            ti = tf.gettarinfo(full, arcname=arc)
+            ti.mode = 0o755 if fn in exec_names else 0o644
+            ti.uid, ti.gid = 0, 0
+            ti.uname, ti.gname = 'root', 'root'
+            with open(full, 'rb') as fh:
+                tf.addfile(ti, fh)
+print('Packed with POSIX modes')
+PY
+python - <<'PY'
+import tarfile
+with tarfile.open('release/nebula-lowram-bundle.tar.gz', 'r:gz') as tf:
+    for m in tf.getmembers():
+        if m.name.endswith(('nebula-api', 'qjs', 'yt-dlp', 'ffmpeg', 'start.sh')):
+            print(f'{m.mode:04o} {m.name}')
+            assert m.mode == 0o755, f'{m.name} must be 0755 in tar, got {oct(m.mode)}'
+PY
 ls -lh release/nebula-lowram-bundle.tar.gz release/nebula-lowram/server-bin/nebula-api

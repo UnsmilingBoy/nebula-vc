@@ -108,11 +108,16 @@ services:
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:1420,http://wails.localhost,http://localhost:34115,wails://wails,app://wails}
       UPLOAD_DIR: /data/uploads
+      MP3_CACHE_DIR: /data/mp3
+      MP3_BITRATE: ${MP3_BITRATE:-128K}
+      FFMPEG_PATH: ${FFMPEG_PATH:-ffmpeg}
+      SUPERUSER_USERNAMES: ${SUPERUSER_USERNAMES:-}
       SEED_DEFAULT_SERVER: ${SEED_DEFAULT_SERVER:-true}
       SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
     volumes:
       - uploads:/data/uploads
+      - mp3data:/data/mp3
     ports:
       - "${API_PORT:-8080}:8080"
     depends_on:
@@ -173,6 +178,7 @@ services:
 
 volumes:
   pgdata:
+  mp3data:
   redisdata:
   uploads:
 

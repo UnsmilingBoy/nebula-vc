@@ -15,16 +15,20 @@ import (
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 	"nebula/server/internal/platform/apperror"
+	"nebula/server/internal/realtime"
 )
 
 type Service struct {
 	pool *pgxpool.Pool
 	rdb  *redis.Client
+	bus  *realtime.Bus
 }
 
 func NewService(pool *pgxpool.Pool, rdb *redis.Client) *Service {
 	return &Service{pool: pool, rdb: rdb}
 }
+
+func (s *Service) SetBus(bus *realtime.Bus) { s.bus = bus }
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
@@ -54,7 +58,8 @@ func slugify(name string) string {
 }
 
 const serverSelect = `SELECT s.id, s.name, s.slug, s.description, s.icon_url, s.is_public, s.invite_code, s.owner_id,
-	COALESCE(sm.role, ''), (sm.user_id IS NOT NULL) AS joined,
+	CASE WHEN s.owner_id = $1 THEN 'admin' ELSE COALESCE(sm.role, '') END,
+	(sm.user_id IS NOT NULL OR s.owner_id = $1) AS joined,
 	(SELECT COUNT(*) FROM server_members sm2 WHERE sm2.server_id = s.id) AS member_count, s.created_at
 	FROM servers s
 	LEFT JOIN server_members sm ON sm.server_id = s.id AND sm.user_id = $1`
@@ -135,7 +140,7 @@ func (s *Service) Create(ctx context.Context, ownerID, name, description string,
 	if err != nil {
 		return Server{}, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO server_members(server_id, user_id, role) VALUES($1,$2,'owner')`, id, ownerID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO server_members(server_id, user_id, role) VALUES($1,$2,'admin')`, id, ownerID); err != nil {
 		return Server{}, err
 	}
 	var planetID string
@@ -197,13 +202,17 @@ func (s *Service) Leave(ctx context.Context, userID, serverID string) error {
 
 func (s *Service) Members(ctx context.Context, serverID, userID string) ([]Member, error) {
 	var canView bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM servers s WHERE s.id=$1 AND (s.is_public OR EXISTS(SELECT 1 FROM server_members sm WHERE sm.server_id=s.id AND sm.user_id=$2)))`, serverID, userID).Scan(&canView); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM servers s WHERE s.id=$1 AND (s.is_public OR s.owner_id=$2 OR EXISTS(SELECT 1 FROM server_members sm WHERE sm.server_id=s.id AND sm.user_id=$2)))`, serverID, userID).Scan(&canView); err != nil {
 		return nil, err
 	}
 	if !canView {
 		return nil, apperror.ErrForbidden("Join the server to view its member list.")
 	}
-	rows, err := s.pool.Query(ctx, `SELECT u.id, u.username::text, u.display_name, u.avatar_url, u.accent_color, u.custom_status, sm.role, sm.joined_at FROM server_members sm JOIN users u ON u.id=sm.user_id WHERE sm.server_id=$1 ORDER BY CASE sm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.display_name LIMIT 500`, serverID)
+	rows, err := s.pool.Query(ctx, `SELECT u.id, u.username::text, u.display_name, u.avatar_url, u.accent_color, u.custom_status,
+		CASE WHEN sv.owner_id=u.id THEN 'admin' ELSE sm.role END, u.is_superuser, (sv.owner_id=u.id), sm.joined_at
+		FROM server_members sm JOIN users u ON u.id=sm.user_id JOIN servers sv ON sv.id=sm.server_id
+		WHERE sm.server_id=$1
+		ORDER BY CASE WHEN sv.owner_id=u.id OR sm.role='admin' THEN 0 ELSE 1 END, u.display_name LIMIT 500`, serverID)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +220,7 @@ func (s *Service) Members(ctx context.Context, serverID, userID string) ([]Membe
 	out := []Member{}
 	for rows.Next() {
 		var m Member
-		if err := rows.Scan(&m.UserID, &m.Username, &m.DisplayName, &m.AvatarURL, &m.AccentColor, &m.CustomStatus, &m.Role, &m.JoinedAt); err != nil {
+		if err := rows.Scan(&m.UserID, &m.Username, &m.DisplayName, &m.AvatarURL, &m.AccentColor, &m.CustomStatus, &m.Role, &m.IsSuperuser, &m.IsOwner, &m.JoinedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -236,7 +245,7 @@ func (s *Service) SeedDefaults(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, _ = s.pool.Exec(ctx, `INSERT INTO server_members(server_id, user_id, role) VALUES($1,$2,'owner') ON CONFLICT DO NOTHING`, serverID, ownerID)
+	_, _ = s.pool.Exec(ctx, `INSERT INTO server_members(server_id, user_id, role) VALUES($1,$2,'admin') ON CONFLICT (server_id, user_id) DO UPDATE SET role='admin'`, serverID, ownerID)
 	planets := []struct {
 		name, topic string
 		x, y        float64

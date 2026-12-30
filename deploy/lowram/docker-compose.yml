@@ -86,7 +86,7 @@ services:
     image: debian:12-slim
     restart: unless-stopped
     logging: *low-logging
-    mem_limit: 190m
+    mem_limit: 320m
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
     command: ["/usr/local/bin/nebula-api"]
@@ -94,7 +94,7 @@ services:
       NEBULA_ENV: production
       PUBLIC_URL: ${PUBLIC_URL}
       API_PORT: 8080
-      GOMEMLIMIT: 96MiB
+      GOMEMLIMIT: 112MiB
       DB_MAX_CONNS: 8
       DATABASE_URL: postgres://${POSTGRES_USER:-nebula}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-nebula}?sslmode=disable
       REDIS_ADDR: redis:6379
@@ -108,6 +108,16 @@ services:
       LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL}
       LIVEKIT_INTERNAL_URL: ws://host.docker.internal:7880
       YT_DLP_PATH: /usr/local/bin/yt-dlp
+      FFMPEG_PATH: /usr/local/bin/ffmpeg
+      QJS_PATH: /usr/local/bin/qjs
+      MP3_CACHE_DIR: /data/mp3
+      MP3_BITRATE: ${MP3_BITRATE:-128K}
+      MP3_CACHE_MAX_MB: ${MP3_CACHE_MAX_MB:-350}
+      MP3_CONCURRENCY: ${MP3_CONCURRENCY:-1}
+      SUPERUSER_USERNAMES: ${SUPERUSER_USERNAMES:-}
+      PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      YT_DLP_EXTRA_ARGS: ${YT_DLP_EXTRA_ARGS:-}
+      PIPED_API_URLS: ${PIPED_API_URLS:-}
       SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
       SSL_CERT_DIR: /etc/ssl/certs
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
@@ -120,8 +130,11 @@ services:
     volumes:
       - ./server-bin/nebula-api:/usr/local/bin/nebula-api:ro
       - ./server-bin/yt-dlp:/usr/local/bin/yt-dlp:ro
+      - ./server-bin/qjs:/usr/local/bin/qjs:ro
+      - ./server-bin/ffmpeg:/usr/local/bin/ffmpeg:ro
       - ./server-bin/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
       - uploads:/data/uploads
+      - mp3data:/data/mp3
     depends_on:
       postgres:
         condition: service_healthy
@@ -165,6 +178,7 @@ services:
 
 volumes:
   pgdata:
+  mp3data:
   uploads:
   caddydata:
   caddyconfig:

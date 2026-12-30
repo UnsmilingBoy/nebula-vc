@@ -156,9 +156,22 @@ func (a *App) ToggleMaximizeWindow() {
 	}
 }
 
+// IsWindowMaximized lets the custom title bar show restore vs maximize icon.
+func (a *App) IsWindowMaximized() bool {
+	if a.ctx == nil {
+		return false
+	}
+	return runtime.WindowIsMaximised(a.ctx)
+}
+
 // CloseWindow also hides to tray (never quits directly from the close button).
 func (a *App) CloseWindow() {
 	if a.ctx != nil {
 		runtime.WindowHide(a.ctx)
 	}
+}
+
+// QuitWindow exits Nebula completely (including tray icon and voice session).
+func (a *App) QuitWindow() {
+	a.quitApp()
 }

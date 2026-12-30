@@ -92,3 +92,12 @@ func decodeOptional(r *http.Request, dst any) error {
 	}
 	return jsonDecode(r.Body, dst)
 }
+
+func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	p, _ := middleware.PrincipalFrom(r.Context())
+	if err := h.svc.Delete(r.Context(), p.UserID, p.IsGuest, chi.URLParam(r, "id")); err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
