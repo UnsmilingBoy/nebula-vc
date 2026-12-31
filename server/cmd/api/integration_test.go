@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -326,5 +328,168 @@ func TestFullStackIntegration(t *testing.T) {
 	}
 	if !gotEvent {
 		t.Fatal("Bob WS connection did not receive message.created via Redis bus")
+	}
+
+	// ---- Chat media: uploads (20 MB cap), rich attachments, custom emotes, Giphy proxy ----
+	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	upload := func(path, token, field, filename string, content []byte, fields map[string]string) (int, map[string]any) {
+		t.Helper()
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for k, v := range fields {
+			_ = mw.WriteField(k, v)
+		}
+		fw, _ := mw.CreateFormFile(field, filename)
+		_, _ = fw.Write(content)
+		_ = mw.Close()
+		req, _ := http.NewRequest("POST", srv.URL+path, &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("upload %s failed: %v", path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		out := map[string]any{}
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, out
+	}
+	rawGet := func(path string) (*http.Response, []byte) {
+		t.Helper()
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp, raw
+	}
+
+	// Guest can upload a picture (20 MB cap) and attach it to a room message.
+	code, upImg := upload("/api/v1/uploads/chat", gtok, "file", "holiday photo.png", pngBytes, nil)
+	if code != 201 || upImg["kind"] != "image" || upImg["name"] != "holiday photo.png" || upImg["url"] == "" {
+		t.Fatalf("guest image upload failed: %d %v", code, upImg)
+	}
+	imgURL := upImg["url"].(string)
+	code, imgMsg := call("POST", "/api/v1/rooms/"+roomID+"/messages", gtok, map[string]any{
+		"body":       "",
+		"attachment": map[string]any{"url": imgURL, "kind": "image", "name": "spoof.html", "size": 1, "mime": "text/html"},
+	})
+	if code != 201 {
+		t.Fatalf("image message failed: %d %v", code, imgMsg)
+	}
+	imgAtt, _ := imgMsg["attachment"].(map[string]any)
+	if imgAtt == nil || imgAtt["kind"] != "image" || imgAtt["name"] != "holiday photo.png" || imgAtt["mime"] != "image/png" {
+		t.Fatalf("attachment metadata must be canonicalised from upload: %v", imgMsg)
+	}
+	if resp, _ := rawGet(imgURL); resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/png" || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "inline") {
+		t.Fatalf("image should be served inline as image/png, got %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Disposition"))
+	}
+
+	// Arbitrary file upload: served as a forced download, never inline.
+	code, upFile := upload("/api/v1/uploads/chat", atok, "file", "notes.txt", []byte("hello nebula"), nil)
+	if code != 201 || upFile["kind"] != "file" {
+		t.Fatalf("file upload failed: %d %v", code, upFile)
+	}
+	code, fileMsg := call("POST", "/api/v1/rooms/"+roomID+"/messages", atok, map[string]any{
+		"body": "see attached", "attachment": map[string]any{"url": upFile["url"], "kind": "file"},
+	})
+	if code != 201 || fileMsg["attachment"].(map[string]any)["name"] != "notes.txt" {
+		t.Fatalf("file message failed: %d %v", code, fileMsg)
+	}
+	if resp, body := rawGet(upFile["url"].(string)); resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment") || string(body) != "hello nebula" {
+		t.Fatalf("file must download as attachment, got %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Disposition"))
+	}
+
+	// Dangerous types are rejected; oversized uploads are rejected with 413.
+	if code, _ := upload("/api/v1/uploads/chat", atok, "file", "page.html", []byte("<html><script>alert(1)</script></html>"), nil); code != 422 {
+		t.Fatalf("html upload should be rejected, got %d", code)
+	}
+	if code, _ := upload("/api/v1/uploads/chat", atok, "file", "vector.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), nil); code != 422 {
+		t.Fatalf("svg upload should be rejected, got %d", code)
+	}
+	tooBig := append(bytes.Repeat([]byte("a"), 20<<20), []byte("0123456789")...)
+	if code, _ := upload("/api/v1/uploads/chat", atok, "file", "huge.bin", tooBig, nil); code != 413 {
+		t.Fatalf("oversized upload should return 413, got %d", code)
+	}
+
+	// Spoofed attachment references are rejected.
+	if code, _ := call("POST", "/api/v1/rooms/"+roomID+"/messages", atok, map[string]any{"body": "x", "attachment": map[string]any{"url": "https://evil.example/x.png", "kind": "image"}}); code != 422 {
+		t.Fatalf("arbitrary remote image should be rejected, got %d", code)
+	}
+	if code, _ := call("POST", "/api/v1/rooms/"+roomID+"/messages", atok, map[string]any{"body": "x", "attachment": map[string]any{"url": "https://media.giphy.com/media/x/giphy.gif", "kind": "image"}}); code != 422 {
+		t.Fatalf("gif url claimed as upload should be rejected, got %d", code)
+	}
+
+	// Giphy GIF + built-in sticker messages (room and DM).
+	gifURL := "https://media.giphy.com/media/3o7aD2saalBwwftBIY/giphy.gif"
+	code, gifMsg := call("POST", "/api/v1/rooms/"+roomID+"/messages", gtok, map[string]any{"attachment": map[string]any{"url": gifURL, "kind": "gif", "name": "Celebration"}})
+	if code != 201 || gifMsg["attachment"].(map[string]any)["kind"] != "gif" || gifMsg["body"] != "" {
+		t.Fatalf("gif message failed: %d %v", code, gifMsg)
+	}
+	code, stickerMsg := call("POST", "/api/v1/rooms/"+roomID+"/messages", gtok, map[string]any{"attachment": map[string]any{"url": "sticker:nebula-rocket", "kind": "sticker"}})
+	if code != 201 || stickerMsg["attachment"].(map[string]any)["name"] != "nebula-rocket" {
+		t.Fatalf("sticker message failed: %d %v", code, stickerMsg)
+	}
+	if code, _ := call("POST", "/api/v1/rooms/"+roomID+"/messages", gtok, map[string]any{"attachment": map[string]any{"url": "sticker:../x", "kind": "sticker"}}); code != 422 {
+		t.Fatalf("invalid sticker id should be rejected, got %d", code)
+	}
+	code, dmGif := call("POST", "/api/v1/dm/"+dmID+"/messages", atok, map[string]any{"body": "lol", "attachment": map[string]any{"url": gifURL, "kind": "gif", "name": "Celebration"}})
+	if code != 201 || dmGif["attachment"].(map[string]any)["kind"] != "gif" {
+		t.Fatalf("DM gif message failed: %d %v", code, dmGif)
+	}
+	_, dmList := call("GET", "/api/v1/dm/"+dmID+"/messages", btok, nil)
+	lastDM := dmList["items"].([]any)[len(dmList["items"].([]any))-1].(map[string]any)
+	if lastDM["attachment"].(map[string]any)["kind"] != "gif" {
+		t.Fatalf("DM history should include attachment: %v", lastDM)
+	}
+
+	// Custom server emotes: admin-only management, members/guests can list and use.
+	if code, _ := upload("/api/v1/servers/"+privID+"/emotes", btok, "file", "party.png", pngBytes, map[string]string{"name": "party"}); code != 403 {
+		t.Fatalf("non-admin emote upload must be forbidden, got %d", code)
+	}
+	code, emote := upload("/api/v1/servers/"+privID+"/emotes", atok, "file", "party.png", pngBytes, map[string]string{"name": ":Party:"})
+	if code != 201 || emote["name"] != "party" || emote["url"] == "" {
+		t.Fatalf("admin emote upload failed: %d %v", code, emote)
+	}
+	if code, _ := upload("/api/v1/servers/"+privID+"/emotes", atok, "file", "party2.png", pngBytes, map[string]string{"name": "party"}); code != 409 {
+		t.Fatalf("duplicate emote name should conflict, got %d", code)
+	}
+	if code, _ := upload("/api/v1/servers/"+privID+"/emotes", atok, "file", "x.png", pngBytes, map[string]string{"name": "Bad Name!"}); code != 422 {
+		t.Fatalf("invalid emote name should be rejected, got %d", code)
+	}
+	_, emoteList := call("GET", "/api/v1/servers/"+privID+"/emotes", btok, nil)
+	if items := emoteList["items"].([]any); len(items) != 1 || items[0].(map[string]any)["name"] != "party" {
+		t.Fatalf("emote list failed: %v", emoteList)
+	}
+	if resp, _ := rawGet(emote["url"].(string)); resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("emote image should be served as png, got %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	// Emote inline usage in a room message body round-trips unchanged.
+	code, emoteMsg := call("POST", "/api/v1/rooms/"+nrID+"/messages", btok, map[string]any{"body": "nice :party: move"})
+	if code != 201 || emoteMsg["body"] != "nice :party: move" {
+		t.Fatalf("emote shortcode message failed: %d %v", code, emoteMsg)
+	}
+	if code, _ := call("DELETE", "/api/v1/servers/"+privID+"/emotes/"+emote["id"].(string), btok, nil); code != 403 {
+		t.Fatalf("non-admin emote delete must be forbidden, got %d", code)
+	}
+	if code, _ := call("DELETE", "/api/v1/servers/"+privID+"/emotes/"+emote["id"].(string), atok, nil); code != 204 {
+		t.Fatalf("admin emote delete failed: %d", code)
+	}
+	_, emoteList2 := call("GET", "/api/v1/servers/"+privID+"/emotes", atok, nil)
+	if len(emoteList2["items"].([]any)) != 0 {
+		t.Fatalf("emote should be removed, got %v", emoteList2)
+	}
+	if code, _ := call("GET", "/api/v1/servers/"+privID+"/emotes", gtok, nil); code != 403 {
+		t.Fatalf("guest without private server access must not list emotes, got %d", code)
+	}
+
+	// Giphy proxy reports not_configured when no API key is set.
+	code, gifResp := call("GET", "/api/v1/gifs/trending", gtok, nil)
+	if code != 200 || gifResp["state"] != "not_configured" {
+		t.Fatalf("expected gif not_configured state, got %d %v", code, gifResp)
 	}
 }

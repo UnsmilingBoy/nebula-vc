@@ -20,7 +20,7 @@ export function ConnectionGate() {
           <img src="/appicon.png" alt="Nebula" className="h-16 w-16 rounded-2xl shadow-glow" />
         </div>
         <h1 className="text-lg font-semibold tracking-tight">Nebula</h1>
-        <p className="mt-1 text-xs text-muted">Official server: <span className="font-mono text-ink">{host}</span></p>
+        <p className="mt-1 text-xs text-muted">Server: <span className="font-mono text-ink">{host}</span></p>
 
         <div className="mt-5 rounded-control border border-white/[0.07] bg-bg/50 p-3 text-xs text-muted">
           {booting || retrying ? (
@@ -45,9 +45,10 @@ export function ConnectionGate() {
         <button
           type="button"
           onClick={() => void switchToDemo(false)}
+          title="Explore with simulated rooms and people stored only on this device"
           className="mt-3 text-xs text-muted hover:text-accent"
         >
-          Open demo mode
+          Try demo mode
         </button>
       </div>
     </div>

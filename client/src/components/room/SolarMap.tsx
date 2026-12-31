@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Plus, Minus, Maximize, Globe, Lock, Users, PlusCircle, Orbit, Sparkles, PanelRightClose, PanelRightOpen, Compass, Server, Ear, Volume2, VolumeX, Video, Info, Shield } from 'lucide-react';
+import { Plus, Minus, Maximize, Globe, Lock, Users, PlusCircle, Orbit, Sparkles, PanelRightClose, PanelRightOpen, Compass, Server, Volume2, Video, Info, Shield, MonitorUp } from 'lucide-react';
 import { canManageServer } from '@/services/server-permissions';
 import { useStore } from '@/store/useStore';
 import { Avatar } from '@/components/ui/avatar';
-import { PlanetArt, MoonArt, planetScheme } from '@/components/space/PlanetArt';
-import { VideoStage } from './VideoStage';
+import { Tip, TipLines } from '@/components/ui/tooltip';
+import { PlanetArt, MoonArt } from '@/components/space/PlanetArt';
 import { describeHearing } from '@/services/hearing';
-import { planetIdForZone, zoneMetaForZone } from '@/store/useStore';
+import { zoneMetaForZone } from '@/store/useStore';
 import { userMenuTriggerProps } from '@/components/user/UserContextMenu';
 import { cn } from '@/lib/utils';
 import type { Participant, Room } from '@/types/models';
@@ -28,6 +28,11 @@ export function SolarMap() {
     mode, connectionStatus, mapFocusMode, setVideoStageWanted, videoStageWanted,
   } = useStore();
   const activeServer = servers.find((s) => s.id === activeServerId);
+  const liveSharers = rooms.flatMap((r) =>
+    r.participants
+      .filter((p) => p.screenSharing)
+      .map((p) => ({ ...p, roomName: r.parentId ? `${rooms.find((x) => x.id === r.parentId)?.name || ''} / ${r.name}` : r.name })),
+  );
 
   const planets = useMemo(() => rooms.filter((r) => r.kind !== 'moon' && !r.parentId).sort((a, b) => a.position - b.position), [rooms]);
   const moonsOf = useMemo(() => {
@@ -48,6 +53,10 @@ export function SolarMap() {
   const activePlanet = planets.find((p) => p.id === activePlanetId);
   const activeMoons = activePlanet ? (moonsOf.get(activePlanet.id) || []) : [];
   const myZoneMeta = activeRoomId ? zoneMetaForZone(rooms, activeRoomId) : null;
+  const hearingSummary = myZoneMeta ? describeHearing(myZoneMeta, activeMoons) : activeServer?.description || '';
+  const hearingDetail = myZoneMeta?.zoneKind === 'moon'
+    ? `You only hear people on ${activeZone?.name}. Surface and other moons are separate. Click a planet to hear its whole system.`
+    : 'On the surface you hear surface voice and every moon. People on moons only hear their own moon.';
 
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(0.85);
@@ -292,51 +301,80 @@ export function SolarMap() {
             <div className="flex items-center gap-2">
               <h1 className="truncate text-sm font-semibold text-ink">{activeServer?.name || 'Nebula'}</h1>
               {activeServer && (
-                <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent">
-                  {activeServer.isPublic ? <Globe className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />}
-                  {activeServer.isPublic ? 'Public' : 'Private'}
-                </span>
+                <Tip content={activeServer.isPublic ? 'Anyone can find and visit this server' : 'Access requires membership or an invite code'}>
+                  <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-white/[0.09] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-muted">
+                    {activeServer.isPublic ? <Globe className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />}
+                    {activeServer.isPublic ? 'Public' : 'Private'}
+                  </span>
+                </Tip>
               )}
-              {mode === 'demo' && <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2 py-0.5 text-[10px] text-amber-200">Demo space</span>}
+              {mode === 'demo' && (
+                <Tip content="Demo mode uses simulated rooms and people. Voice and messages stay on this device.">
+                  <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2 py-0.5 text-[10px] text-amber-200">Demo</span>
+                </Tip>
+              )}
             </div>
-            <p className="truncate text-[11px] text-muted">Planet surface hears all moons. Moons hear only themselves.</p>
+            {myZoneMeta ? (
+              <Tip content={hearingDetail}>
+                <p className="cursor-help truncate text-[11px] text-muted">{hearingSummary}</p>
+              </Tip>
+            ) : hearingSummary ? (
+              <p className="truncate text-[11px] text-muted">{hearingSummary}</p>
+            ) : null}
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <button onClick={() => setModal('members', true)} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-ink" title="View server members">
-            <Users className="h-4 w-4" /><span className="hidden 2xl:inline">Members</span>
-          </button>
-          <button onClick={() => useStore.getState().openServerSettings('roles')} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-accent" title="Server roles and permissions" data-testid="topbar-roles-button">
-            <Shield className="h-4 w-4" /><span className="hidden 2xl:inline">Roles</span>
-          </button>
-          {user && !user.isGuest && activeServer && canManageServer(activeServer, user) && (
-            <button onClick={() => setModal('room', true)} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-ink" title="Create a planet with three moons">
-              <PlusCircle className="h-4 w-4" /><span className="hidden 2xl:inline">Planet</span>
+          <Tip content="Server members and their roles">
+            <button onClick={() => setModal('members', true)} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-ink" aria-label="View server members">
+              <Users className="h-4 w-4" /><span className="hidden 2xl:inline">Members</span>
             </button>
+          </Tip>
+          <Tip content="Server roles and permissions">
+            <button onClick={() => useStore.getState().openServerSettings('roles')} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-accent" data-testid="topbar-roles-button">
+              <Shield className="h-4 w-4" /><span className="hidden 2xl:inline">Roles</span>
+            </button>
+          </Tip>
+          {user && !user.isGuest && activeServer && canManageServer(activeServer, user) && (
+            <Tip content="Create a planet with three voice moons">
+              <button onClick={() => setModal('room', true)} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-ink" aria-label="Create a planet">
+                <PlusCircle className="h-4 w-4" /><span className="hidden 2xl:inline">Planet</span>
+              </button>
+            </Tip>
           )}
-          <button
-            onClick={() => setVideoStageWanted(!videoStageWanted)}
-            aria-pressed={videoStageWanted}
-            className={`flex h-11 items-center gap-1 rounded-control px-2 text-xs ${videoStageWanted ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-white/5 hover:text-ink'}`}
-            title="Video stage. Off by default to save data."
-          >
-            <Video className="h-4 w-4" /><span className="hidden 2xl:inline">{videoStageWanted ? 'Video on' : 'Video'}</span>
-          </button>
-          <button onClick={() => openServerHub('discover')} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-ink" title="Servers & invites">
-            <Server className="h-4 w-4" /><span className="hidden lg:inline">Servers</span>
-          </button>
-          <button
-            onClick={() => setReduceEffects(!reduceEffects)}
-            aria-pressed={reduceEffects}
-            className={`flex h-11 w-11 items-center justify-center rounded-control ${reduceEffects ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-white/5'}`}
-            title="Reduce effects"
-          >
-            <Sparkles className="h-4 w-4" />
-          </button>
-          <button onClick={() => useStore.setState({ rightOpen: !rightOpen })} className="flex h-11 w-11 items-center justify-center rounded-control text-muted hover:bg-white/5 hover:text-ink" aria-label={rightOpen ? 'Close side panel' : 'Open side panel'} title="Toggle side panel">
-            {rightOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
-          </button>
+          <Tip content={videoStageWanted ? 'Close stream stage (cameras and screens keep running)' : liveSharers.length ? `${liveSharers.length} screen share(s) live — open the stage to watch` : 'Open the voice stage for screens, cameras and audio'}>
+            <button
+              onClick={() => setVideoStageWanted(!videoStageWanted)}
+              aria-pressed={videoStageWanted}
+              className={`relative flex h-11 items-center gap-1.5 rounded-control px-2.5 text-xs font-medium ${videoStageWanted ? 'bg-accent/15 text-accent' : liveSharers.length ? 'bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15' : 'text-muted hover:bg-white/5 hover:text-ink'}`}
+              aria-label={videoStageWanted ? 'Close stream stage' : 'Open stream stage'}
+              data-testid="topbar-stream-stage-button"
+            >
+              <MonitorUp className="h-4 w-4" />
+              <span className="hidden 2xl:inline">{liveSharers.length ? `Live (${liveSharers.length})` : videoStageWanted ? 'Stage open' : 'Stage'}</span>
+              {liveSharers.length > 0 && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]" />}
+            </button>
+          </Tip>
+          <Tip content="Discover, join or create servers">
+            <button onClick={() => openServerHub('discover')} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-ink" aria-label="Servers and invites">
+              <Server className="h-4 w-4" /><span className="hidden lg:inline">Servers</span>
+            </button>
+          </Tip>
+          <Tip content={reduceEffects ? 'Effects reduced: blur and glow are off. Click to restore.' : 'Reduce effects (disable blur, glow and animations)'}>
+            <button
+              onClick={() => setReduceEffects(!reduceEffects)}
+              aria-pressed={reduceEffects}
+              className={`flex h-11 w-11 items-center justify-center rounded-control ${reduceEffects ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-white/5'}`}
+              aria-label="Reduce effects"
+            >
+              <Sparkles className="h-4 w-4" />
+            </button>
+          </Tip>
+          <Tip content={rightOpen ? 'Close side panel' : 'Open chat and music panel'}>
+            <button onClick={() => useStore.setState({ rightOpen: !rightOpen })} className="flex h-11 w-11 items-center justify-center rounded-control text-muted hover:bg-white/5 hover:text-ink" aria-label={rightOpen ? 'Close side panel' : 'Open side panel'}>
+              {rightOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
+            </button>
+          </Tip>
         </div>
       </header>
 
@@ -357,6 +395,29 @@ export function SolarMap() {
         className={cn('relative min-h-0 flex-1 overflow-hidden outline-none select-none', panning ? 'cursor-grabbing' : 'cursor-grab')}
         aria-label="Solar system voice map. Arrow keys pan, plus and minus zoom."
       >
+        {/* Discord-style live share discovery banner over the voice map */}
+        {liveSharers.length > 0 && (
+          <div
+            data-interactive="true"
+            className="glass absolute left-1/2 top-3 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border-emerald-400/20 py-1.5 pl-3 pr-1.5 shadow-float"
+            data-testid="map-live-stream-banner"
+          >
+            <span className="flex h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
+            <MonitorUp className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+            <div className="min-w-0 truncate text-xs text-ink">
+              <span className="font-semibold text-emerald-300">{liveSharers[0].displayName}</span>
+              {liveSharers.length > 1 ? ` and ${liveSharers.length - 1} more` : ''} sharing in <span className="text-muted">{liveSharers[0].roomName}</span>
+            </div>
+            <button
+              onClick={() => void useStore.getState().watchStream(liveSharers[0].userId, liveSharers[0].roomId)}
+              className="ml-1 shrink-0 rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-on-accent hover:bg-accent/90"
+              data-testid="map-watch-live-button"
+            >
+              Watch
+            </button>
+          </div>
+        )}
+
         <motion.div
           className="pointer-events-none absolute left-1/2 top-1/2 h-0 w-0"
           animate={{ x: pan.x, y: pan.y, scale: zoom }}
@@ -396,20 +457,33 @@ export function SolarMap() {
                 </svg>
 
                 {/* Planet body */}
-                <button
+                <div
                   data-interactive="true"
                   onClick={() => void joinRoom(p.id)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void joinRoom(p.id); } }}
+                  role="button"
+                  tabIndex={0}
                   onMouseEnter={() => setHoveredRoom(p.id)}
                   onMouseLeave={() => setHoveredRoom(null)}
                   onFocus={() => setHoveredRoom(p.id)}
                   onBlur={() => setHoveredRoom(null)}
                   aria-label={`${p.name} planet surface${onSurface ? ', you are here' : ''}`}
-                  className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform duration-150 focus-visible:outline-accent"
+                  className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full transition-transform duration-150 focus-visible:outline-accent"
                   style={{ width: sr * 2 + 20, height: sr * 2 + 20, transform: isHovered && !reduceEffects ? 'translate(-50%, -50%) scale(1.03)' : 'translate(-50%, -50%)' }}
-                  title={`Join ${p.name} surface`}
                 >
-                  {onSurface && <span className="absolute inset-1 rounded-full border-2 border-accent shadow-[0_0_24px_rgba(58,154,108,0.22)]" />}
-                  <PlanetArt name={p.name} size={sr * 2} className="block h-full w-full" />
+                  <Tip
+                    content={
+                      <TipLines
+                        title={`${onSurface ? 'On' : 'Join'} ${p.name} surface`}
+                        detail={`${surfacePeople.length} on surface · ${moonPeopleCount} on moons. Surface hears all moons.`}
+                      />
+                    }
+                  >
+                    <span className="pointer-events-none block h-full w-full">
+                      {onSurface && <span className="absolute inset-1 rounded-full border-2 border-accent shadow-[0_0_24px_rgba(58,154,108,0.22)]" />}
+                      <PlanetArt name={p.name} size={sr * 2} className="block h-full w-full" />
+                    </span>
+                  </Tip>
 
                   {/* Surface occupant avatars along lower rim */}
                   <div className="pointer-events-none absolute inset-0">
@@ -421,22 +495,26 @@ export function SolarMap() {
                       const ox = Math.cos(ang) * dist;
                       const oy = Math.sin(ang) * dist;
                       return (
-                        <span
+                        <Tip
                           key={pt.userId}
-                          data-user-menu-trigger="true"
-                          onPointerDown={isSelf ? startSelfDrag : (e) => e.stopPropagation()}
-                          onClick={isSelf ? (e) => e.stopPropagation() : (e) => showParticipantMenu(e, pt)}
-                          onContextMenu={(e) => showParticipantMenu(e, pt)}
-                          title={isSelf ? `${pt.displayName} (you). Drag to move, right-click for options.` : `${pt.displayName} — click or right-click for volume, mute, friend, DM`}
-                          className={cn('absolute pointer-events-auto cursor-pointer', isSelf && 'cursor-grab active:cursor-grabbing')}
-                          style={{ left: '50%', top: '50%', transform: `translate(calc(-50% + ${ox}px), calc(-50% + ${oy}px))` }}
+                          content={isSelf ? 'You · Drag to move, or right-click for options' : `${pt.displayName} · Click for volume, mute and profile options`}
+                          side="bottom"
                         >
-                          <Avatar name={pt.displayName} avatarUrl={pt.avatarUrl} accentColor={pt.accentColor} size="xs" speaking={pt.speaking} micMuted={pt.micMuted} isGuest={pt.isGuest} />
-                        </span>
+                          <span
+                            data-user-menu-trigger="true"
+                            onPointerDown={isSelf ? startSelfDrag : (e) => e.stopPropagation()}
+                            onClick={isSelf ? (e) => e.stopPropagation() : (e) => showParticipantMenu(e, pt)}
+                            onContextMenu={(e) => showParticipantMenu(e, pt)}
+                            className={cn('absolute pointer-events-auto cursor-pointer', isSelf && 'cursor-grab active:cursor-grabbing')}
+                            style={{ left: '50%', top: '50%', transform: `translate(calc(-50% + ${ox}px), calc(-50% + ${oy}px))` }}
+                          >
+                            <Avatar name={pt.displayName} avatarUrl={pt.avatarUrl} accentColor={pt.accentColor} size="xs" speaking={pt.speaking} micMuted={pt.micMuted} isGuest={pt.isGuest} />
+                          </span>
+                        </Tip>
                       );
                     })}
                   </div>
-                </button>
+                </div>
 
                 {/* Planet label */}
                 <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-center" style={{ top: orbit + 34 }}>
@@ -444,7 +522,7 @@ export function SolarMap() {
                   <div className="max-w-[170px] text-[10px] leading-snug text-muted" style={{ whiteSpace: 'normal' }}>
                     {surfacePeople.length
                       ? surfacePeople.slice(0, 3).map((pt) => pt.userId === user?.id ? 'You' : pt.displayName).join(', ') + (surfacePeople.length > 3 ? ` +${surfacePeople.length - 3}` : '')
-                      : 'Empty surface'}
+                      : 'Empty'}
                   </div>
                 </div>
 
@@ -474,18 +552,28 @@ export function SolarMap() {
                       onFocus={() => pausePlanet(p.id)}
                       onBlur={() => resumePlanet(p.id)}
                       aria-label={`${m.name} moon, ${m.participants.length} people${isMoonHere ? ', you are here' : ''}`}
-                      title={m.topic ? `${m.name}: ${m.topic}` : `Join ${m.name} moon`}
                       className={cn(
                         'pointer-events-auto absolute left-0 top-0 flex w-[108px] cursor-pointer flex-col items-center rounded-2xl py-1.5 transition-colors duration-150',
                         isDropTarget ? 'bg-accent/25 ring-2 ring-accent' : isMoonHere ? 'bg-accent/[0.12] ring-1 ring-accent/70' : 'hover:bg-white/[0.07]',
                       )}
                       style={{ transform: `translate3d(${mx.toFixed(2)}px, ${my.toFixed(2)}px, 0) translate(-50%, -50%)` }}
                     >
-                      <span className={cn('relative flex items-center justify-center rounded-full p-1', mSpeaking && 'speaking-ring bg-speaking/10')}>
-                        <MoonArt name={m.name} size={34} />
-                        {mSpeaking && <Volume2 className="absolute -right-2 -top-1 h-3.5 w-3.5 rounded-full bg-surface p-0.5 text-speaking" />}
-                      </span>
-                      <span className={cn('mt-2 text-[11px] font-semibold leading-tight', isMoonHere ? 'text-accent' : 'text-ink')}>{m.name}</span>
+                      <Tip
+                        content={
+                          <TipLines
+                            title={`${isMoonHere ? 'On' : 'Join'} ${m.name}`}
+                            detail={[m.topic, `${m.participants.length} in voice · hears this moon only`].filter(Boolean).join(' · ')}
+                          />
+                        }
+                      >
+                        <span className="flex flex-col items-center">
+                          <span className={cn('relative flex items-center justify-center rounded-full p-1', mSpeaking && 'speaking-ring bg-speaking/10')}>
+                            <MoonArt name={m.name} size={34} />
+                            {mSpeaking && <Volume2 className="absolute -right-2 -top-1 h-3.5 w-3.5 rounded-full bg-surface p-0.5 text-speaking" />}
+                          </span>
+                          <span className={cn('mt-2 text-[11px] font-semibold leading-tight', isMoonHere ? 'text-accent' : 'text-ink')}>{m.name}</span>
+                        </span>
+                      </Tip>
                       <div
                         className="mt-0.5 flex max-w-full flex-wrap items-center justify-center gap-x-1 px-1 text-center text-[10px] leading-tight text-muted"
                         onClick={(e) => e.stopPropagation()}
@@ -495,20 +583,21 @@ export function SolarMap() {
                             {shownPeople.map((pt, i) => (
                               <span key={pt.userId} className="inline-flex items-center">
                                 {i > 0 && <span className="mr-1 text-muted/60">,</span>}
-                                <button
-                                  type="button"
-                                  onClick={(e) => showParticipantMenu(e, pt)}
-                                  onContextMenu={(e) => showParticipantMenu(e, pt)}
-                                  title={`${pt.displayName} — click for volume, mute, friend, DM`}
-                                  className="rounded px-0.5 text-muted hover:bg-accent/15 hover:text-accent"
-                                >
-                                  {pt.userId === user?.id ? 'You' : pt.displayName.split(' ')[0]}
-                                </button>
+                                <Tip content={pt.userId === user?.id ? 'You (right-click for options)' : `${pt.displayName} · Click for options`}>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => showParticipantMenu(e, pt)}
+                                    onContextMenu={(e) => showParticipantMenu(e, pt)}
+                                    className="rounded px-0.5 text-muted hover:bg-accent/15 hover:text-accent"
+                                  >
+                                    {pt.userId === user?.id ? 'You' : pt.displayName.split(' ')[0]}
+                                  </button>
+                                </Tip>
                               </span>
                             ))}
                             {extraCount > 0 && <span className="ml-1 text-muted">+{extraCount}</span>}
                           </>
-                        ) : 'empty'}
+                        ) : 'Empty'}
                       </div>
                     </div>
                   );
@@ -528,7 +617,9 @@ export function SolarMap() {
             <div className="pointer-events-auto absolute left-1/2 top-1/2 w-72 -translate-x-1/2 -translate-y-1/2 rounded-panel border border-white/[0.07] bg-surface/95 p-5 text-center">
               <Compass className="mx-auto mb-2 h-7 w-7 text-accent" />
               <p className="text-sm font-semibold">No planets here yet</p>
-              <p className="mt-1 text-xs text-muted">Browse public servers or create a planet with three moons.</p>
+              <p className="mt-1 text-xs text-muted">
+                {user && !user.isGuest && activeServer && canManageServer(activeServer, user) ? 'Create a planet or browse other servers.' : 'Browse public servers to find people to talk to.'}
+              </p>
               <button onClick={() => openServerHub('discover')} className="mt-3 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-on-accent">Browse servers</button>
             </div>
           )}
@@ -536,28 +627,45 @@ export function SolarMap() {
 
         {/* Minimap */}
         {planets.length > 2 && (
-          <button onClick={fitAll} data-interactive="true" title="Fit all planets (minimap)" className="glass absolute bottom-60 right-3 hidden h-20 w-28 rounded-panel p-2 opacity-85 hover:opacity-100 lg:block">
-            <div className="relative h-full w-full">
-              {(() => {
-                const xs = planets.map((r) => r.spatialX), ys = planets.map((r) => r.spatialY);
-                const minX = Math.min(...xs, -420), maxX = Math.max(...xs, 420);
-                const minY = Math.min(...ys, -260), maxY = Math.max(...ys, 280);
-                return planets.map((r) => (
-                  <span key={r.id} className={cn('absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full', r.id === activePlanetId ? 'bg-accent ring-2 ring-accent/30' : 'bg-sky-200/50')} style={{ left: `${((r.spatialX - minX) / (maxX - minX)) * 88 + 6}%`, top: `${((r.spatialY - minY) / (maxY - minY)) * 80 + 10}%` }} />
-                ));
-              })()}
-            </div>
-          </button>
+          <Tip content="Click to fit all planets in view" side="left">
+            <button onClick={fitAll} data-interactive="true" aria-label="Fit all planets" className="glass absolute bottom-64 right-3 hidden h-20 w-28 rounded-panel p-2 opacity-85 hover:opacity-100 lg:block">
+              <div className="relative h-full w-full">
+                {(() => {
+                  const xs = planets.map((r) => r.spatialX), ys = planets.map((r) => r.spatialY);
+                  const minX = Math.min(...xs, -420), maxX = Math.max(...xs, 420);
+                  const minY = Math.min(...ys, -260), maxY = Math.max(...ys, 280);
+                  return planets.map((r) => (
+                    <span key={r.id} className={cn('absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full', r.id === activePlanetId ? 'bg-accent ring-2 ring-accent/30' : 'bg-sky-200/50')} style={{ left: `${((r.spatialX - minX) / (maxX - minX)) * 88 + 6}%`, top: `${((r.spatialY - minY) / (maxY - minY)) * 80 + 10}%` }} />
+                  ));
+                })()}
+              </div>
+            </button>
+          </Tip>
         )}
 
         <div className="glass absolute right-3 bottom-24 flex flex-col overflow-hidden rounded-panel" data-interactive="true">
-          <button onClick={() => setZoom((z) => Math.min(2.2, z + 0.15))} className="flex h-11 w-11 items-center justify-center text-muted hover:bg-white/10 hover:text-ink" aria-label="Zoom in"><Plus className="h-4 w-4" /></button>
-          <button onClick={() => setZoom((z) => Math.max(0.35, z - 0.15))} className="flex h-11 w-11 items-center justify-center text-muted hover:bg-white/10 hover:text-ink" aria-label="Zoom out"><Minus className="h-4 w-4" /></button>
-          <button onClick={fitAll} className="flex h-11 w-11 items-center justify-center text-muted hover:bg-white/10 hover:text-ink" aria-label="Fit all planets" title="Fit all planets"><Maximize className="h-4 w-4" /></button>
+          <Tip content="Zoom in" side="left" shortcut="+"><button onClick={() => setZoom((z) => Math.min(2.2, z + 0.15))} className="flex h-11 w-11 items-center justify-center text-muted hover:bg-white/10 hover:text-ink" aria-label="Zoom in"><Plus className="h-4 w-4" /></button></Tip>
+          <Tip content="Zoom out" side="left" shortcut="-"><button onClick={() => setZoom((z) => Math.max(0.35, z - 0.15))} className="flex h-11 w-11 items-center justify-center text-muted hover:bg-white/10 hover:text-ink" aria-label="Zoom out"><Minus className="h-4 w-4" /></button></Tip>
+          <Tip content="Fit all planets" side="left"><button onClick={fitAll} className="flex h-11 w-11 items-center justify-center text-muted hover:bg-white/10 hover:text-ink" aria-label="Fit all planets"><Maximize className="h-4 w-4" /></button></Tip>
+          <Tip
+            side="left"
+            content={
+              <div className="space-y-1 text-[11px]">
+                <p className="font-medium text-ink">Map controls</p>
+                <p className="text-muted">Click a planet or moon to join</p>
+                <p className="text-muted">Drag empty space or use arrow keys to pan</p>
+                <p className="text-muted">Scroll or press + / - to zoom</p>
+                <p className="text-muted">Drag your avatar onto a room to move</p>
+                <p className="text-muted">Click or right-click someone for options</p>
+              </div>
+            }
+          >
+            <button type="button" className="flex h-10 w-11 items-center justify-center border-t border-white/[0.07] text-muted hover:bg-white/10 hover:text-ink" aria-label="Map controls help">
+              <Info className="h-4 w-4" />
+            </button>
+          </Tip>
         </div>
 
-
-        <VideoStage />
       </div>
     </main>
   );

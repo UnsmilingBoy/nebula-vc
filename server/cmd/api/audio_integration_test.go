@@ -69,8 +69,10 @@ func TestAudioStreamProxyIntegration(t *testing.T) {
 
 	// Expected MP3 payload (served from disk cache after conversion).
 
-	// Stub yt-dlp executable: handles `-x --audio-format mp3 ... -o <pattern>` by writing
-	// a deterministic .mp3 file and counting invocations. URL with ID "FAILVID0001" fails.
+	// Stub yt-dlp/ffmpeg executable:
+	//   - `-hide_banner -i <file>` (ffmpeg duration probe) prints a Duration line.
+	//   - yt-dlp `-x --audio-format mp3 ... -o <pattern>` writes a valid ID3-tagged
+	//     .mp3 and counts invocations. URL with ID "FAILVID0001" fails with an ERROR line.
 	dir := t.TempDir()
 	stubSrc := `package main
 import (
@@ -80,12 +82,19 @@ import (
   "strings"
 )
 func main() {
+  args := os.Args[1:]
+  for _, a := range args {
+    if a == "-hide_banner" {
+      fmt.Fprintln(os.Stderr, "Input #0, mp3, from 'track.mp3':")
+      fmt.Fprintln(os.Stderr, "  Duration: 00:00:16.38, start: 0.000000, bitrate: 128 kb/s")
+      return
+    }
+  }
   f := os.Getenv("COUNTER_FILE")
   n := 0
   if b, err := os.ReadFile(f); err == nil { n, _ = strconv.Atoi(strings.TrimSpace(string(b))) }
   n++
   _ = os.WriteFile(f, []byte(strconv.Itoa(n)), 0600)
-  args := os.Args[1:]
   outPat := ""
   for i := 0; i < len(args)-1; i++ {
     if args[i] == "-o" { outPat = args[i+1] }
@@ -97,7 +106,8 @@ func main() {
   }
   outPath := strings.ReplaceAll(outPat, "%(ext)s", "mp3")
   body := make([]byte, 16384)
-  for i := range body { body[i] = byte(i % 251) }
+  copy(body, []byte("ID3"))
+  for i := 3; i < len(body); i++ { body[i] = byte(i % 251) }
   if err := os.WriteFile(outPath, body, 0600); err != nil { panic(err) }
   fmt.Println("ok")
 }
@@ -198,7 +208,8 @@ func main() {
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	wantBody := make([]byte, 16384)
-	for i := range wantBody {
+	copy(wantBody, []byte("ID3"))
+	for i := 3; i < len(wantBody); i++ {
 		wantBody[i] = byte(i % 251)
 	}
 	if resp.StatusCode != http.StatusOK || !bytes.Equal(b, wantBody) {
@@ -212,6 +223,23 @@ func main() {
 	stCode, stObj := doJSON("GET", "/api/v1/rooms/"+roomID+"/bot/mp3-status?itemId="+itemID, tok, nil)
 	if stCode != 200 || stObj["state"] != "ready" {
 		t.Fatalf("expected ready mp3 status, got %d %v", stCode, stObj)
+	}
+	// The server must fill in the real duration from the converted MP3 (ffmpeg probe)
+	// so seek bars and server-side auto-advance work even without YouTube metadata.
+	durDeadline := time.Now().Add(5 * time.Second)
+	filled := false
+	for time.Now().Before(durDeadline) {
+		_, stNow := doJSON("GET", "/api/v1/rooms/"+roomID+"/bot", tok, nil)
+		if cur, ok := stNow["currentItem"].(map[string]any); ok {
+			if d, _ := cur["durationSeconds"].(float64); d == 16 {
+				filled = true
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !filled {
+		t.Fatal("expected current item durationSeconds to be filled from converted MP3")
 	}
 
 	// 2. Range seek request: 206 and exact slice from cached MP3 file without re-converting.
@@ -242,7 +270,8 @@ func main() {
 		t.Fatalf("expected MP3 download attachment header, got %q", cd)
 	}
 
-	// 4. Failed conversion surfaces a clean 502 JSON error and MP3 status 'error'.
+	// 4. Failed conversion surfaces the REAL yt-dlp reason, pauses the room clock and
+	// returns a 502 JSON error on the stream endpoint.
 	_, failAdd := doJSON("POST", "/api/v1/rooms/"+roomID+"/bot/items", tok, map[string]any{"url": "https://www.youtube.com/watch?v=FAILVID0001", "kind": "audio"})
 	failItemID := ""
 	for _, q := range failAdd["queue"].([]any) {
@@ -253,6 +282,39 @@ func main() {
 	}
 	if failItemID == "" {
 		t.Fatalf("could not find failed test item in queue: %v", failAdd)
+	}
+	code, ctrlRes := doJSON("POST", "/api/v1/rooms/"+roomID+"/bot/control", tok, map[string]any{"action": "play_item", "itemId": failItemID})
+	if code != 200 {
+		t.Fatalf("play_item failed: %d %v", code, ctrlRes)
+	}
+	var failStatus map[string]any
+	failDeadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(failDeadline) {
+		_, failStatus = doJSON("GET", "/api/v1/rooms/"+roomID+"/bot/mp3-status?itemId="+failItemID, tok, nil)
+		if failStatus["state"] == "error" {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if failStatus["state"] != "error" {
+		t.Fatalf("expected failed mp3 status, got %v", failStatus)
+	}
+	if msg, _ := failStatus["message"].(string); !strings.Contains(msg, "Video unavailable") {
+		t.Fatalf("expected real yt-dlp error surfaced, got %q", msg)
+	}
+	// Room clock must pause instead of running silently on a track that failed.
+	pauseDeadline := time.Now().Add(5 * time.Second)
+	paused := false
+	for time.Now().Before(pauseDeadline) {
+		_, stNow := doJSON("GET", "/api/v1/rooms/"+roomID+"/bot", tok, nil)
+		if stNow["isPlaying"] == false {
+			paused = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !paused {
+		t.Fatal("expected room to auto-pause when the current track fails to convert")
 	}
 	_, auFail := doJSON("GET", "/api/v1/rooms/"+roomID+"/bot/audio-url?itemId="+failItemID, tok, nil)
 	failProxy, _ := auFail["url"].(string)

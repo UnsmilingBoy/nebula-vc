@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net"
@@ -74,6 +75,7 @@ type Service struct {
 	mp3Mu             sync.Mutex
 	mp3Jobs           map[string]*mp3Job
 	mp3CacheDir       string
+	mp3TmpDir         string
 	mp3Sem            chan struct{}
 }
 
@@ -172,8 +174,16 @@ func (s *Service) getState(ctx context.Context, roomID string, allowAutoAdvance 
 
 	// Self-healing auto-advance: if a track ran past its duration (e.g. all listeners
 	// backgrounded their tabs), advance the shared room clock so music never stalls.
-	if allowAutoAdvance && st.IsPlaying && st.CurrentItem != nil && st.CurrentItem.DurationSeconds > 0 {
-		if st.PositionMs > int64(st.CurrentItem.DurationSeconds)*1000+8000 {
+	if allowAutoAdvance && st.IsPlaying && st.CurrentItem != nil {
+		overdue := false
+		if st.CurrentItem.DurationSeconds > 0 {
+			overdue = st.PositionMs > int64(st.CurrentItem.DurationSeconds)*1000+8000
+		} else {
+			// Unknown duration (metadata not resolved yet): only self-heal when the clock is
+			// implausibly far past any track, so a stuck state never runs for hours.
+			overdue = st.PositionMs > 6*3600*1000
+		}
+		if overdue {
 			return s.advanceMode(ctx, roomID, advanceOptions{Natural: true, ExpectedItemID: st.CurrentItem.ID})
 		}
 	}
@@ -240,13 +250,33 @@ func (s *Service) publish(ctx context.Context, roomID string) (State, error) {
 
 type AddItemOptions struct {
 	PlayNext bool
+	// Optional metadata hints supplied by the client (e.g. from a YouTube search
+	// result) so queue entries show the right title/duration immediately even when
+	// the server cannot reach YouTube's oEmbed endpoint.
+	Title           string
+	DurationSeconds int
+	ThumbnailURL    string
+}
+
+func sanitizeTitle(s string) string {
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return -1
+		}
+		return r
+	}, s))
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200])
+	}
+	return s
 }
 
 func (s *Service) AddItem(ctx context.Context, roomID, userID, userDisplayName, rawURL, explicitKind string, opts ...AddItemOptions) (State, error) {
-	var playNext bool
+	var opt AddItemOptions
 	if len(opts) > 0 {
-		playNext = opts[0].PlayNext
+		opt = opts[0]
 	}
+	playNext := opt.PlayNext
 	rawURL = strings.TrimSpace(rawURL)
 	if len(rawURL) > 2048 || rawURL == "" {
 		return State{}, apperror.ErrValidation("Provide a YouTube link, video ID, or direct media stream URL.")
@@ -269,8 +299,27 @@ func (s *Service) AddItem(ctx context.Context, roomID, userID, userDisplayName, 
 		item.SourceID = ytID
 		item.Kind = "audio"
 		item.ThumbnailURL = "https://i.ytimg.com/vi/" + ytID + "/hqdefault.jpg"
-		item.Title = s.fetchYouTubeTitle(ctx, ytID)
-		item.DurationSeconds = s.fetchYouTubeDuration(ctx, ytID)
+		item.Title = sanitizeTitle(opt.Title)
+		if opt.DurationSeconds > 0 && opt.DurationSeconds < 24*3600 {
+			item.DurationSeconds = opt.DurationSeconds
+		}
+		if strings.HasPrefix(opt.ThumbnailURL, "https://") {
+			item.ThumbnailURL = opt.ThumbnailURL
+		}
+		// Resolve anything the client could not provide. These lookups are best-effort
+		// and time-boxed; the conversion job fills in real metadata from yt-dlp later.
+		if item.Title == "" || item.DurationSeconds == 0 {
+			md := s.fetchYouTubeMetadata(ctx, ytID)
+			if item.Title == "" {
+				item.Title = md.Title
+			}
+			if item.DurationSeconds == 0 && md.Duration > 0 {
+				item.DurationSeconds = md.Duration
+			}
+		}
+		if item.Title == "" {
+			item.Title = "YouTube · " + ytID
+		}
 	} else {
 		u, err := url.Parse(rawURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -332,29 +381,48 @@ func (s *Service) AddItem(ctx context.Context, roomID, userID, userDisplayName, 
 	return s.publish(ctx, roomID)
 }
 
-func (s *Service) fetchYouTubeTitle(ctx context.Context, id string) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v="+id+"&format=json", nil)
-	if err != nil {
-		return "YouTube · " + id
+// fetchYouTubeMetadata resolves title and duration with short, independent time
+// budgets so adding a track never hangs when YouTube is slow or unreachable.
+func (s *Service) fetchYouTubeMetadata(ctx context.Context, id string) ytMeta {
+	var md ytMeta
+	// oEmbed for the title.
+	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if title := s.fetchYouTubeTitle(tctx, id); title != "" {
+		md.Title = sanitizeTitle(title)
 	}
+	cancel()
+	// YouTube Data API for the duration (only when a key is configured).
+	if s.ytAPIKey != "" {
+		dctx, dcancel := context.WithTimeout(ctx, 5*time.Second)
+		md.Duration = s.fetchYouTubeDuration(dctx, id)
+		dcancel()
+	}
+	return md
+}
+
+func (s *Service) fetchYouTubeTitle(ctx context.Context, id string) string {
+	endpoint := "https://www.youtube.com/oembed?format=json&url=" + url.QueryEscape("https://www.youtube.com/watch?v="+id)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+	req.Header.Set("Accept", "application/json")
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return "YouTube · " + id
+		return ""
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "YouTube · " + id
+		return ""
 	}
 	var out struct {
 		Title string `json:"title"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out) == nil && out.Title != "" {
-		if len([]rune(out.Title)) > 200 {
-			return string([]rune(out.Title)[:200])
-		}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out) == nil {
 		return out.Title
 	}
-	return "YouTube · " + id
+	return ""
 }
 
 func (s *Service) fetchYouTubeDuration(ctx context.Context, id string) int {
@@ -362,7 +430,11 @@ func (s *Service) fetchYouTubeDuration(ctx context.Context, id string) int {
 		return 0
 	}
 	u := "https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=" + url.QueryEscape(id) + "&key=" + url.QueryEscape(s.ytAPIKey)
-	resp, err := s.http.Get(u)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := s.http.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		if resp != nil {
 			resp.Body.Close()
@@ -680,6 +752,7 @@ func caEnv() []string {
 }
 
 func (s *Service) runYTDLP(parentCtx context.Context, timeout time.Duration, args ...string) ([]byte, error) {
+	s.initMP3()
 	if s.ytSem != nil {
 		select {
 		case s.ytSem <- struct{}{}:
@@ -688,9 +761,7 @@ func (s *Service) runYTDLP(parentCtx context.Context, timeout time.Duration, arg
 			return nil, parentCtx.Err()
 		}
 	}
-	fullArgs := append([]string{"--no-cache-dir", "--no-warnings", "--socket-timeout", "12"})
-	fullArgs = append(fullArgs, "--force-ipv4")
-	fullArgs = append(fullArgs, args...)
+	fullArgs := append([]string{"--no-warnings", "--socket-timeout", "12", "--force-ipv4"}, args...)
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	ytPath := findBinary("YT_DLP_PATH", "yt-dlp")
@@ -698,9 +769,7 @@ func (s *Service) runYTDLP(parentCtx context.Context, timeout time.Duration, arg
 		ytPath = "yt-dlp"
 	}
 	cmd := exec.CommandContext(ctx, ytPath, fullArgs...)
-	if env := caEnv(); len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	}
+	cmd.Env = s.ytdlpEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -748,7 +817,13 @@ func (s *Service) ytDlpSearch(ctx context.Context, query string) (SearchResponse
 		if thumb == "" {
 			thumb = "https://i.ytimg.com/vi/" + e.ID + "/mqdefault.jpg"
 		}
-		res.Items = append(res.Items, SearchResultItem{ID: e.ID, Title: e.Title, Channel: ch, ThumbnailURL: thumb, DurationSeconds: int(e.Duration)})
+		res.Items = append(res.Items, SearchResultItem{
+			ID:              e.ID,
+			Title:           sanitizeTitle(html.UnescapeString(e.Title)),
+			Channel:         sanitizeTitle(html.UnescapeString(ch)),
+			ThumbnailURL:    thumb,
+			DurationSeconds: int(e.Duration),
+		})
 	}
 	return res, nil
 }

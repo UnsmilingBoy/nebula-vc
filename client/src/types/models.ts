@@ -56,6 +56,7 @@ export interface Participant {
   micMuted: boolean;
   deafened: boolean;
   cameraOn: boolean;
+  screenSharing?: boolean;
   speaking: boolean;
   edgeOverhearing: boolean;
   x: number;
@@ -81,6 +82,17 @@ export interface Room {
   liveKitRoom: string;
 }
 
+export type AttachmentKind = 'image' | 'gif' | 'sticker' | 'file';
+
+export interface MessageAttachment {
+  id?: string;
+  url: string;
+  kind: AttachmentKind;
+  name?: string;
+  size?: number;
+  mime?: string;
+}
+
 export interface Message {
   id: string;
   roomId?: string;
@@ -88,8 +100,33 @@ export interface Message {
   author: User;
   body: string;
   attachmentUrl?: string;
+  attachment?: MessageAttachment;
   createdAt: string;
   editedAt?: string;
+}
+
+export interface ServerEmote {
+  id: string;
+  serverId: string;
+  name: string;
+  url: string;
+  createdBy?: string;
+  createdAt: string;
+}
+
+export interface GifItem {
+  id: string;
+  title: string;
+  url: string;
+  preview: string;
+  width?: number;
+  height?: number;
+}
+
+export interface GifSearchResponse {
+  state: 'ok' | 'not_configured' | 'unavailable';
+  items: GifItem[];
+  message?: string;
 }
 
 export interface BotItem {
@@ -179,6 +216,7 @@ export interface PresencePatch {
   micMuted: boolean;
   deafened: boolean;
   cameraOn: boolean;
+  screenSharing?: boolean;
   speaking: boolean;
   edgeOverhearing: boolean;
   x: number;

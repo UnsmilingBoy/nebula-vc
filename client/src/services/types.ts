@@ -3,12 +3,15 @@ import type {
   BotSearchResponse,
   BotState,
   DMThread,
+  GifSearchResponse,
   Message,
+  MessageAttachment,
   MP3Status,
   Participant,
   PresencePatch,
   Room,
   Server,
+  ServerEmote,
   ServerMember,
   SessionInfo,
   User,
@@ -74,10 +77,17 @@ export interface NebulaClient {
   getVoiceToken(roomId: string, opts?: { canPublish?: boolean; inviteCode?: string }): Promise<VoiceTokenResponse>;
 
   listMessages(roomId: string): Promise<Message[]>;
-  sendMessage(roomId: string, body: string, attachmentUrl?: string): Promise<Message>;
+  sendMessage(roomId: string, body: string, attachment?: MessageAttachment): Promise<Message>;
+  uploadChatAttachment(file: File): Promise<MessageAttachment>;
+
+  listEmotes(serverId: string): Promise<ServerEmote[]>;
+  createEmote(serverId: string, name: string, file: File): Promise<ServerEmote>;
+  deleteEmote(serverId: string, emoteId: string): Promise<void>;
+  trendingGifs(): Promise<GifSearchResponse>;
+  searchGifs(query: string): Promise<GifSearchResponse>;
 
   getBotState(roomId: string): Promise<BotState>;
-  addBotItem(roomId: string, url: string, kind?: 'audio' | 'video', opts?: { playNext?: boolean }): Promise<BotState>;
+  addBotItem(roomId: string, url: string, kind?: 'audio' | 'video', opts?: { playNext?: boolean; title?: string; durationSeconds?: number; thumbnailUrl?: string }): Promise<BotState>;
   botControl(roomId: string, action: BotControlAction, opts?: BotControlOpts): Promise<BotState>;
   voteSkip(roomId: string): Promise<BotState>;
   getBotAudioUrl(roomId: string, itemId?: string, refresh?: boolean): Promise<{ url: string; sourceType: string; durationSeconds?: number }>;
@@ -87,7 +97,7 @@ export interface NebulaClient {
   listDMs(): Promise<DMThread[]>;
   openDM(req: { userId?: string; username?: string; participantIds?: string[]; title?: string }): Promise<DMThread>;
   listDMMessages(dmId: string): Promise<Message[]>;
-  sendDMMessage(dmId: string, body: string): Promise<Message>;
+  sendDMMessage(dmId: string, body: string, attachment?: MessageAttachment): Promise<Message>;
   getDMCallToken(dmId: string): Promise<VoiceTokenResponse>;
 
   connectRealtime(token: string, handlers: RealtimeHandlers): RealtimeConnection;

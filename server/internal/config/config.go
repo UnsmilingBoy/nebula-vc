@@ -27,6 +27,7 @@ type Config struct {
 	LiveKitPublicURL   string
 	LiveKitInternalURL string
 	YouTubeAPIKey      string
+	GiphyAPIKey        string
 	CORSAllowedOrigins []string
 	UploadDir          string
 	SeedDemoData       bool
@@ -55,6 +56,7 @@ func Load() (Config, error) {
 		LiveKitPublicURL:   getEnv("LIVEKIT_PUBLIC_URL", "ws://localhost:7880"),
 		LiveKitInternalURL: getEnv("LIVEKIT_INTERNAL_URL", "ws://localhost:7880"),
 		YouTubeAPIKey:      os.Getenv("YOUTUBE_API_KEY"),
+		GiphyAPIKey:        strings.TrimSpace(os.Getenv("GIPHY_API_KEY")),
 		CORSAllowedOrigins: mergeOrigins(
 			splitCSV(getEnv("CORS_ALLOWED_ORIGINS", "https://localhost,http://localhost:5173")),
 			// Desktop (Wails) and local dev origins are always allowed; browsers cannot spoof Origin headers.

@@ -1,6 +1,6 @@
 import type {
-  AuthResponse, BotSearchResponse, BotState, DMThread, MP3Status, Message, PresencePatch,
-  Room, Server, ServerMember, SessionInfo, User, VoiceTokenResponse,
+  AuthResponse, BotSearchResponse, BotState, DMThread, GifSearchResponse, MP3Status, Message, MessageAttachment, PresencePatch,
+  Room, Server, ServerEmote, ServerMember, SessionInfo, User, VoiceTokenResponse,
 } from '@/types/models';
 import type { BotControlAction, BotControlOpts, NebulaClient, RealtimeConnection, RealtimeHandlers } from './types';
 
@@ -273,15 +273,46 @@ export class HttpNebulaClient implements NebulaClient {
   listMessages(roomId: string) {
     return this.raw<{ items: Message[] }>(`/rooms/${roomId}/messages`).then((r) => r.items);
   }
-  sendMessage(roomId: string, body: string, attachmentUrl?: string) {
-    return this.raw<Message>(`/rooms/${roomId}/messages`, { method: 'POST', body: JSON.stringify({ body, attachmentUrl: attachmentUrl || '' }) });
+  sendMessage(roomId: string, body: string, attachment?: MessageAttachment) {
+    return this.raw<Message>(`/rooms/${roomId}/messages`, { method: 'POST', body: JSON.stringify({ body, attachment: attachment || undefined }) });
+  }
+  async uploadChatAttachment(file: File): Promise<MessageAttachment> {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await this.raw<MessageAttachment>('/uploads/chat', { method: 'POST', body: form });
+    // Keep upload URLs origin-relative; the UI resolves them against the active server origin.
+    return res;
+  }
+
+  listEmotes(serverId: string) {
+    return this.raw<{ items: ServerEmote[] }>(`/servers/${serverId}/emotes`).then((r) => r.items || []);
+  }
+  async createEmote(serverId: string, name: string, file: File): Promise<ServerEmote> {
+    const form = new FormData();
+    form.append('name', name);
+    form.append('file', file);
+    return this.raw<ServerEmote>(`/servers/${serverId}/emotes`, { method: 'POST', body: form });
+  }
+  deleteEmote(serverId: string, emoteId: string) {
+    return this.raw<void>(`/servers/${serverId}/emotes/${encodeURIComponent(emoteId)}`, { method: 'DELETE' });
+  }
+  trendingGifs() {
+    return this.raw<GifSearchResponse>('/gifs/trending');
+  }
+  searchGifs(query: string) {
+    return this.raw<GifSearchResponse>(`/gifs/search?q=${encodeURIComponent(query)}`);
   }
 
   getBotState(roomId: string) {
     return this.raw<BotState>(`/rooms/${roomId}/bot`);
   }
-  addBotItem(roomId: string, url: string, kind?: 'audio' | 'video', opts?: { playNext?: boolean }) {
-    return this.raw<BotState>(`/rooms/${roomId}/bot/items`, { method: 'POST', body: JSON.stringify({ url, kind: kind || 'audio', ...(opts?.playNext ? { playNext: true } : {}) }) });
+  addBotItem(roomId: string, url: string, kind?: 'audio' | 'video', opts?: { playNext?: boolean; title?: string; durationSeconds?: number; thumbnailUrl?: string }) {
+    const body: Record<string, unknown> = { url, kind: kind || 'audio' };
+    if (opts?.playNext) body.playNext = true;
+    if (opts?.title) body.title = opts.title;
+    if (opts?.durationSeconds && opts.durationSeconds > 0) body.durationSeconds = Math.round(opts.durationSeconds);
+    if (opts?.thumbnailUrl) body.thumbnailUrl = opts.thumbnailUrl;
+    return this.raw<BotState>(`/rooms/${roomId}/bot/items`, { method: 'POST', body: JSON.stringify(body) });
   }
   botControl(roomId: string, action: BotControlAction, opts?: BotControlOpts) {
     return this.raw<BotState>(`/rooms/${roomId}/bot/control`, { method: 'POST', body: JSON.stringify({ action, ...opts }) });
@@ -316,8 +347,8 @@ export class HttpNebulaClient implements NebulaClient {
   listDMMessages(dmId: string) {
     return this.raw<{ items: Message[] }>(`/dm/${dmId}/messages`).then((r) => r.items);
   }
-  sendDMMessage(dmId: string, body: string) {
-    return this.raw<Message>(`/dm/${dmId}/messages`, { method: 'POST', body: JSON.stringify({ body }) });
+  sendDMMessage(dmId: string, body: string, attachment?: MessageAttachment) {
+    return this.raw<Message>(`/dm/${dmId}/messages`, { method: 'POST', body: JSON.stringify({ body, attachment: attachment || undefined }) });
   }
   getDMCallToken(dmId: string) {
     return this.raw<VoiceTokenResponse>(`/dm/${dmId}/call-token`, { method: 'POST', body: '{}' });

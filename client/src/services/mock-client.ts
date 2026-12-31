@@ -1,6 +1,6 @@
 import type {
-  AuthResponse, BotItem, BotSearchResponse, BotState, DMThread, Message, Participant,
-  Room, Server, ServerMember, User, VoiceTokenResponse,
+  AuthResponse, BotItem, BotSearchResponse, BotState, DMThread, GifItem, GifSearchResponse, Message, MessageAttachment, Participant,
+  Room, Server, ServerEmote, ServerMember, User, VoiceTokenResponse,
 } from '@/types/models';
 import type { BotControlAction, BotControlOpts, NebulaClient, RealtimeConnection, RealtimeHandlers } from './types';
 import type { MP3Status } from '@/types/models';
@@ -58,6 +58,32 @@ const DEMO_YT: Array<{ id: string; title: string; channel: string; durationSecon
 ];
 
 const delay = (ms = 90) => new Promise((r) => setTimeout(r, ms));
+const svgDataUrl = (svg: string) => `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+
+function demoEmoteSvg(kind: 'party' | 'gg' | 'planet' | 'spark'): string {
+  const base = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">';
+  if (kind === 'party') {
+    return svgDataUrl(`${base}<path d="M10 54 L26 22 L44 40 Z" fill="#FBBF24"/><path d="M26 22 L34 30 L18 46 Z" fill="#F97316"/><circle cx="44" cy="16" r="4" fill="#F472B6"/><circle cx="54" cy="28" r="3" fill="#38BDF8"/><rect x="38" y="42" width="6" height="6" rx="1" fill="#A3E635" transform="rotate(20 41 45)"/><circle cx="52" cy="46" r="3" fill="#C084FC"/></svg>`);
+  }
+  if (kind === 'gg') {
+    return svgDataUrl(`${base}<rect x="4" y="14" width="56" height="36" rx="12" fill="#3A9A6C"/><text x="32" y="39" text-anchor="middle" font-family="Arial, sans-serif" font-size="20" font-weight="800" fill="#0C0D0C">GG</text></svg>`);
+  }
+  if (kind === 'planet') {
+    return svgDataUrl(`${base}<circle cx="32" cy="32" r="16" fill="#60A5FA"/><ellipse cx="32" cy="34" rx="27" ry="8" fill="none" stroke="#FDE68A" stroke-width="4" transform="rotate(-18 32 34)"/><circle cx="26" cy="28" r="3" fill="#1D4ED8" opacity=".55"/><circle cx="38" cy="36" r="4" fill="#1D4ED8" opacity=".4"/></svg>`);
+  }
+  return svgDataUrl(`${base}<path d="M32 6 L38 26 L58 32 L38 38 L32 58 L26 38 L6 32 L26 26 Z" fill="#B6F23A"/></svg>`);
+}
+
+function demoGifSvg(kind: 'heart' | 'orbit' | 'ball' | 'star' | 'alien' | 'rocket'): { svg: string; w: number; h: number } {
+  const base = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90">';
+  const bg = '<rect width="120" height="90" fill="#141614"/>';
+  if (kind === 'heart') return { w: 120, h: 90, svg: `${base}${bg}<path d="M60 72 C24 48 30 22 48 24 C56 25 60 32 60 36 C60 32 64 25 72 24 C90 22 96 48 60 72 Z" fill="#FB7185"><animateTransform attributeName="transform" type="scale" values="1;1.12;1;0.96;1" additive="sum" dur="0.9s" repeatCount="indefinite"/></path></svg>` };
+  if (kind === 'orbit') return { w: 120, h: 90, svg: `${base}${bg}<circle cx="60" cy="45" r="14" fill="#60A5FA"/><g><circle cx="60" cy="14" r="6" fill="#FDE68A"/><animateTransform attributeName="transform" type="rotate" from="0 60 45" to="360 60 45" dur="2.4s" repeatCount="indefinite"/></g></svg>` };
+  if (kind === 'ball') return { w: 120, h: 90, svg: `${base}${bg}<circle cx="60" r="11" cy="60" fill="#B6F23A"><animate attributeName="cy" values="62;20;62" dur="0.8s" repeatCount="indefinite"/><animate attributeName="cx" values="30;60;90;60;30" dur="0.8s" repeatCount="indefinite"/></circle></svg>` };
+  if (kind === 'star') return { w: 120, h: 90, svg: `${base}${bg}<g transform="translate(60 45)"><path d="M0 -30 L8 -8 L30 0 L8 8 L0 30 L-8 8 L-30 0 L-8 -8 Z" fill="#FBBF24"><animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="3s" repeatCount="indefinite"/></path></g></svg>` };
+  if (kind === 'alien') return { w: 120, h: 90, svg: `${base}${bg}<ellipse cx="60" cy="44" rx="30" ry="32" fill="#86EFAC"/><ellipse cx="48" cy="40" rx="7" ry="10" fill="#0C0D0C"><animate attributeName="ry" values="10;2;10" dur="1.6s" repeatCount="indefinite"/></ellipse><ellipse cx="72" cy="40" rx="7" ry="10" fill="#0C0D0C"><animate attributeName="ry" values="10;2;10" dur="1.6s" repeatCount="indefinite"/></ellipse></svg>` };
+  return { w: 120, h: 90, svg: `${base}${bg}<g><path d="M60 14 C74 30 74 46 60 60 C46 46 46 30 60 14 Z" fill="#E8ECE6"/><circle cx="60" cy="36" r="6" fill="#38BDF8"/><path d="M52 58 L60 76 L68 58 Z" fill="#F97316"/><animateTransform attributeName="transform" type="translate" values="0 0;0 -5;0 0" dur="1.2s" repeatCount="indefinite"/></g></svg>` };
+}
 
 export class MockNebulaClient implements NebulaClient {
   readonly kind = 'demo' as const;
@@ -91,6 +117,29 @@ export class MockNebulaClient implements NebulaClient {
   private messagesByRoom: Record<string, Message[]> = {};
   private dmMessages: Record<string, Message[]> = {};
   private visitedServers = new Set<string>();
+  private emotesByServer: Record<string, ServerEmote[]> = {};
+  private emotesSeeded = false;
+  private demoGifs: GifItem[] = (['heart', 'orbit', 'ball', 'star', 'alien', 'rocket'] as const).map((kind, i) => {
+    const g = demoGifSvg(kind);
+    return {
+      id: `demo-${kind}`,
+      title: ['Pulsing heart', 'Orbiting moon', 'Bouncing ball', 'Spinning star', 'Blinking alien', 'Flying rocket'][i],
+      url: svgDataUrl(g.svg),
+      preview: svgDataUrl(g.svg),
+      width: g.w,
+      height: g.h,
+    };
+  });
+
+  private ensureEmotes() {
+    if (this.emotesSeeded) return;
+    this.emotesSeeded = true;
+    const mk = (serverId: string, name: string, kind: 'party' | 'gg' | 'planet' | 'spark'): ServerEmote => ({
+      id: uuid(), serverId, name, url: demoEmoteSvg(kind), createdBy: this.user.id, createdAt: iso(-3600_000),
+    });
+    this.emotesByServer['srv-commons'] = [mk('srv-commons', 'party', 'party'), mk('srv-commons', 'gg', 'gg'), mk('srv-commons', 'nebula', 'planet'), mk('srv-commons', 'spark', 'spark')];
+    this.emotesByServer['srv-signal'] = [mk('srv-signal', 'gg', 'gg'), mk('srv-signal', 'spark', 'spark')];
+  }
 
   constructor(asGuest = false, guestNickname = 'Wanderer') {
     this.user = asGuest
@@ -293,6 +342,61 @@ export class MockNebulaClient implements NebulaClient {
   async uploadAvatar(file: File): Promise<string> {
     if (this.sessionIsGuest) this.guestError('Guests cannot upload avatars.');
     return URL.createObjectURL(file);
+  }
+
+  async uploadChatAttachment(file: File): Promise<MessageAttachment> {
+    if (file.size > 20 * 1024 * 1024) throw new ApiError(413, 'FILE_TOO_LARGE', 'Files can be up to 20 MB.');
+    await delay(220);
+    const kind = file.type.startsWith('image/') ? 'image' : 'file';
+    return {
+      id: uuid(),
+      url: URL.createObjectURL(file),
+      kind,
+      name: file.name || (kind === 'image' ? 'image' : 'file'),
+      size: file.size,
+      mime: kind === 'image' ? file.type : 'application/octet-stream',
+    };
+  }
+
+  async listEmotes(serverId: string): Promise<ServerEmote[]> {
+    this.ensureEmotes();
+    return [...(this.emotesByServer[serverId] || [])];
+  }
+
+  async createEmote(serverId: string, name: string, file: File): Promise<ServerEmote> {
+    this.ensureEmotes();
+    const srv = this.servers.find((s) => s.id === serverId);
+    if (!srv || (srv.role !== 'admin' && !this.user.isSuperuser)) throw new ApiError(403, 'FORBIDDEN', 'Only server admins can add custom emotes.');
+    const clean = name.trim().toLowerCase().replace(/^:|:$/g, '');
+    if (!/^[a-z0-9_]{2,32}$/.test(clean)) throw new ApiError(422, 'VALIDATION_ERROR', 'Emote names need 2–32 lowercase letters, numbers, or underscores.');
+    if (file.size > 2 * 1024 * 1024) throw new ApiError(413, 'FILE_TOO_LARGE', 'Emote images can be up to 2 MB.');
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw new ApiError(422, 'VALIDATION_ERROR', 'Emotes must be PNG, JPEG, WebP, or GIF images.');
+    const list = this.emotesByServer[serverId] || (this.emotesByServer[serverId] = []);
+    if (list.some((e) => e.name === clean)) throw new ApiError(409, 'CONFLICT', `An emote named :${clean}: already exists on this server.`);
+    const emote: ServerEmote = { id: uuid(), serverId, name: clean, url: URL.createObjectURL(file), createdBy: this.user.id, createdAt: new Date().toISOString() };
+    list.push(emote);
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    return emote;
+  }
+
+  async deleteEmote(serverId: string, emoteId: string): Promise<void> {
+    this.ensureEmotes();
+    const srv = this.servers.find((s) => s.id === serverId);
+    if (!srv || (srv.role !== 'admin' && !this.user.isSuperuser)) throw new ApiError(403, 'FORBIDDEN', 'Only server admins can remove custom emotes.');
+    const list = this.emotesByServer[serverId] || [];
+    if (!list.some((e) => e.id === emoteId)) throw new ApiError(404, 'NOT_FOUND', 'Emote not found');
+    this.emotesByServer[serverId] = list.filter((e) => e.id !== emoteId);
+  }
+
+  async trendingGifs(): Promise<GifSearchResponse> {
+    await delay(120);
+    return { state: 'ok', items: [...this.demoGifs] };
+  }
+
+  async searchGifs(query: string): Promise<GifSearchResponse> {
+    await delay(120);
+    const q = query.trim().toLowerCase();
+    return { state: 'ok', items: this.demoGifs.filter((g) => !q || g.title.toLowerCase().includes(q)) };
   }
 
   async searchUsers(query: string) {
@@ -510,8 +614,8 @@ export class MockNebulaClient implements NebulaClient {
 
   async listMessages(roomId: string) { return [...(this.messagesByRoom[roomId] || [])]; }
 
-  async sendMessage(roomId: string, body: string, attachmentUrl = '') {
-    const msg: Message = { id: uuid(), roomId, author: this.user, body, attachmentUrl, createdAt: new Date().toISOString() };
+  async sendMessage(roomId: string, body: string, attachment?: MessageAttachment) {
+    const msg: Message = { id: uuid(), roomId, author: this.user, body, attachmentUrl: attachment?.url || '', attachment, createdAt: new Date().toISOString() };
     (this.messagesByRoom[roomId] ||= []).push(msg);
     return msg;
   }
@@ -528,7 +632,7 @@ export class MockNebulaClient implements NebulaClient {
     return { ...entry.st, isPlaying, positionMs: pos, queue: entry.st.queue.map((i) => ({ ...i })), currentItem: entry.st.currentItem ? { ...entry.st.currentItem } : null };
   }
 
-  async addBotItem(roomId: string, url: string, kind: 'audio' | 'video' = 'audio', opts?: { playNext?: boolean }): Promise<BotState> {
+  async addBotItem(roomId: string, url: string, kind: 'audio' | 'video' = 'audio', opts?: { playNext?: boolean; title?: string; durationSeconds?: number; thumbnailUrl?: string }): Promise<BotState> {
     await delay(120);
     const entry = this.botMap.get(roomId)!;
     let ytId = '';
@@ -538,8 +642,12 @@ export class MockNebulaClient implements NebulaClient {
     } catch { if (/^[A-Za-z0-9_-]{11}$/.test(url.trim())) ytId = url.trim(); }
     const known = DEMO_YT.find((d) => d.id === ytId);
     const item = ytId
-      ? this.mkItem(roomId, 'youtube', ytId, known?.title || `YouTube · ${ytId}`, this.user.displayName, entry.st.queue.length + 2)
-      : this.mkItem(roomId, 'media', url, url.split('/').pop() || 'Direct stream', this.user.displayName, entry.st.queue.length + 2);
+      ? this.mkItem(roomId, 'youtube', ytId, opts?.title || known?.title || `YouTube · ${ytId}`, this.user.displayName, entry.st.queue.length + 2)
+      : this.mkItem(roomId, 'media', url, opts?.title || url.split('/').pop() || 'Direct stream', this.user.displayName, entry.st.queue.length + 2);
+    if (ytId) {
+      item.durationSeconds = opts?.durationSeconds || known?.durationSeconds || 0;
+      if (opts?.thumbnailUrl) item.thumbnailUrl = opts.thumbnailUrl;
+    }
     if (!ytId) item.kind = kind;
     if (!entry.st.currentItem) {
       this.advanceTo(roomId, item);
@@ -741,8 +849,8 @@ export class MockNebulaClient implements NebulaClient {
     return [...this.dmMessages[dmId]];
   }
 
-  async sendDMMessage(dmId: string, body: string): Promise<Message> {
-    const m: Message = { id: uuid(), dmId, author: this.user, body, createdAt: new Date().toISOString() };
+  async sendDMMessage(dmId: string, body: string, attachment?: MessageAttachment): Promise<Message> {
+    const m: Message = { id: uuid(), dmId, author: this.user, body, attachmentUrl: attachment?.url || '', attachment, createdAt: new Date().toISOString() };
     (this.dmMessages[dmId] ||= []).push(m);
     return m;
   }
@@ -786,6 +894,7 @@ export class MockNebulaClient implements NebulaClient {
           userId: this.user.id, username: this.user.username, displayName: this.user.displayName,
           avatarUrl: this.user.avatarUrl, accentColor: this.user.accentColor, isGuest: this.user.isGuest,
           micMuted: patch.micMuted, deafened: patch.deafened, cameraOn: patch.cameraOn,
+          screenSharing: Boolean(patch.screenSharing),
           speaking: patch.speaking && !patch.micMuted, edgeOverhearing: patch.edgeOverhearing,
           x: patch.x, y: patch.y, joinedAt: existing?.joinedAt || new Date().toISOString(), roomId: patch.roomId,
         };

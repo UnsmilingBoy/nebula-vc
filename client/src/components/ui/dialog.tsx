@@ -2,6 +2,7 @@ import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { Tip } from '@/components/ui/tooltip';
 
 export const Dialog = DialogPrimitive.Root;
 export const DialogTrigger = DialogPrimitive.Trigger;
@@ -23,9 +24,11 @@ export const DialogContent = React.forwardRef<
     >
       {children}
       {!hideClose && (
-        <DialogPrimitive.Close className="absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full text-muted hover:bg-white/10 hover:text-ink" aria-label="Close dialog">
-          <X className="h-4 w-4" />
-        </DialogPrimitive.Close>
+        <Tip content="Close (Esc)">
+          <DialogPrimitive.Close className="absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full text-muted hover:bg-white/10 hover:text-ink" aria-label="Close dialog">
+            <X className="h-4 w-4" />
+          </DialogPrimitive.Close>
+        </Tip>
       )}
     </DialogPrimitive.Content>
   </DialogPrimitive.Portal>

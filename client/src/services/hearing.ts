@@ -42,7 +42,8 @@ export function shouldHearZone(listener: ZoneMeta, remote: ZoneMeta): boolean {
 export function describeHearing(listener: ZoneMeta, moons: Array<{ id: string; name: string }>): string {
   if (listener.zoneKind === 'moon') {
     const moon = moons.find((m) => m.id === listener.zoneId);
-    return `Hearing: ${moon?.name || 'this moon'} only`;
+    return `Hearing ${moon?.name || 'this moon'} only`;
   }
-  return `Hearing: surface and all moons (${moons.map((m) => m.name).join(', ')})`;
+  const names = moons.map((m) => m.name).filter(Boolean).join(', ');
+  return names ? `Hearing surface + ${names}` : 'Hearing this surface';
 }

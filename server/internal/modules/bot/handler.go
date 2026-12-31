@@ -48,14 +48,22 @@ func (h *Handler) Add(w http.ResponseWriter, r *http.Request) {
 	}
 	p, _ := middleware.PrincipalFrom(r.Context())
 	var req struct {
-		URL      string `json:"url"`
-		Kind     string `json:"kind"`
-		PlayNext bool   `json:"playNext"`
+		URL             string `json:"url"`
+		Kind            string `json:"kind"`
+		PlayNext        bool   `json:"playNext"`
+		Title           string `json:"title"`
+		DurationSeconds int    `json:"durationSeconds"`
+		ThumbnailURL    string `json:"thumbnailUrl"`
 	}
 	if !middleware.DecodeJSON(w, r, &req, 16<<10) {
 		return
 	}
-	st, err := h.svc.AddItem(r.Context(), roomID, p.UserID, p.DisplayName, req.URL, req.Kind, AddItemOptions{PlayNext: req.PlayNext})
+	st, err := h.svc.AddItem(r.Context(), roomID, p.UserID, p.DisplayName, req.URL, req.Kind, AddItemOptions{
+		PlayNext:        req.PlayNext,
+		Title:           req.Title,
+		DurationSeconds: req.DurationSeconds,
+		ThumbnailURL:    req.ThumbnailURL,
+	})
 	if err != nil {
 		apperror.WriteError(w, r, err)
 		return
@@ -144,5 +152,12 @@ func (h *Handler) MP3Status(w http.ResponseWriter, r *http.Request) {
 		}
 		videoID = st.CurrentItem.SourceID
 	}
-	apperror.WriteJSON(w, http.StatusOK, h.svc.GetMP3Status(videoID))
+	info := h.svc.GetMP3Status(videoID)
+	// A YouTube item with no cached file and no job yet: start conversion now so the
+	// status endpoint always reflects real work instead of reporting "idle".
+	if info.State == "idle" && ytIDRe.MatchString(videoID) {
+		h.svc.EnsureMP3Async(videoID)
+		info = h.svc.GetMP3Status(videoID)
+	}
+	apperror.WriteJSON(w, http.StatusOK, info)
 }

@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Play, Pause, SkipForward, Volume2, VolumeX, Music, ChevronDown, ChevronUp, GripHorizontal, Headphones, Loader2, Repeat, Repeat1, Shuffle, Download, RotateCcw } from 'lucide-react';
+import { Play, Pause, SkipForward, Volume2, VolumeX, Music, ChevronDown, ChevronUp, GripHorizontal, Loader2, Repeat, Repeat1, Shuffle, Download, RotateCcw } from 'lucide-react';
 import { useStore } from '@/store/useStore';
 import { isWails } from '@/services/http-client';
+import { Tip } from '@/components/ui/tooltip';
+import { formatHotkey } from '@/services/hotkeys';
 import { formatDuration, cn } from '@/lib/utils';
 import { resumeMusicAudio, retryMusicAudio } from './PersistentPlayer';
 
 const CARD_W = 284;
+// Width of the right-hand room tools panel. The default player position sits to the
+// LEFT of it so the floating card never covers the Chat / Music tab bar.
+const RIGHT_PANEL_CLEARANCE = 304;
 
 function defaultPos() {
   const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  return { x: Math.max(12, w - CARD_W - 16), y: isWails() ? 44 : 14 };
+  return { x: Math.max(12, w - CARD_W - 16 - RIGHT_PANEL_CLEARANCE), y: isWails() ? 44 : 14 };
 }
 
 function clampPos(x: number, y: number, h: number) {
@@ -41,6 +46,8 @@ export function NowPlayingWidget() {
   const playerPos = useStore((s) => s.playerPos);
   const setPlayerPos = useStore((s) => s.setPlayerPos);
   const reduceEffects = useStore((s) => s.reduceEffects);
+  const musicShortcut = useStore((s) => formatHotkey(s.hotkeys.toggleMusic));
+  const playPauseShortcut = useStore((s) => formatHotkey(s.hotkeys.musicPlayPause));
 
   const current = botState?.currentItem || null;
 
@@ -125,7 +132,8 @@ export function NowPlayingWidget() {
   const durationMs = (current.durationSeconds || 0) * 1000;
   const liveExpectedMs = (botState?.positionMs || 0) + (botState?.isPlaying ? Math.max(0, nowTick - receivedAt.current) : 0);
   const displayPos = Math.max(0, seekValue ?? liveExpectedMs);
-  const isConverting = current.sourceType === 'youtube' && (mp3Status?.state === 'converting' || mp3Status?.state === 'queued' || musicAudioLoading) && !musicAudioError;
+  const isConverting = current.sourceType === 'youtube' && mp3Status?.state !== 'error' && (mp3Status?.state === 'converting' || mp3Status?.state === 'queued' || mp3Status?.state === 'idle' || musicAudioLoading) && !musicAudioError;
+  const mp3Error = musicAudioError || (mp3Status?.state === 'error' ? mp3Status.message || 'Could not convert this YouTube track to MP3.' : null);
   const repeatMode = botState?.repeatMode || 'off';
   const shuffleOn = Boolean(botState?.shuffle);
 
@@ -136,7 +144,7 @@ export function NowPlayingWidget() {
       const url = `${res.url}${res.url.includes('?') ? '&' : '?'}download=1`;
       window.open(url, '_blank', 'noopener');
     } catch {
-      useStore.getState().showToast('MP3 download is not ready yet. Try again in a moment.', 'info');
+      useStore.getState().showToast('Audio file is not ready to download yet. Try again shortly.', 'info');
     }
   };
 
@@ -165,31 +173,35 @@ export function NowPlayingWidget() {
             'flex h-8 items-center justify-between gap-2 border-b border-white/[0.06] bg-white/[0.03] px-3',
             isDragging ? 'cursor-grabbing' : 'cursor-grab',
           )}
-          title="Drag to move the player"
           data-testid="player-drag-handle"
         >
-          <span className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wide text-muted">
-            <GripHorizontal className="h-3.5 w-3.5 text-accent/80" /> MP3 player
-            <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-medium text-accent">MP3</span>
-          </span>
-          <div className="flex items-center gap-0.5">
-            <button
-              onClick={() => { setPlayerPos(defaultPos()); }}
-              className="flex h-6 w-6 items-center justify-center rounded text-muted/70 hover:bg-white/5 hover:text-ink"
-              title="Move player back to top-right corner" aria-label="Reset player position"
-            >
-              <RotateCcw className="h-3 w-3" />
-            </button>
-            <button
-              onClick={() => setExpanded((v) => !v)}
-              className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-white/5 hover:text-ink"
-              aria-expanded={expanded}
-              aria-label={expanded ? 'Collapse player' : 'Expand player'}
-              title={expanded ? 'Collapse player' : 'Expand player controls'}
-              data-testid="player-expand-toggle"
-            >
-              {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-            </button>
+          <Tip content={`Music playing in ${zone?.name || 'this room'} · drag to move`}>
+            <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-semibold text-muted">
+              <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-accent/80" />
+              <span className="truncate">Music {zone ? `· ${zone.name}` : ''}</span>
+            </span>
+          </Tip>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Tip content="Move back to top-right corner" wrapTrigger>
+              <button
+                onClick={() => { setPlayerPos(defaultPos()); }}
+                className="flex h-6 w-6 items-center justify-center rounded text-muted/70 hover:bg-white/5 hover:text-ink"
+                aria-label="Reset player position"
+              >
+                <RotateCcw className="h-3 w-3" />
+              </button>
+            </Tip>
+            <Tip content={expanded ? 'Show less' : 'Show seek, repeat and volume'}>
+              <button
+                onClick={() => setExpanded((v) => !v)}
+                className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-white/5 hover:text-ink"
+                aria-expanded={expanded}
+                aria-label={expanded ? 'Collapse player' : 'Expand player'}
+                data-testid="player-expand-toggle"
+              >
+                {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </button>
+            </Tip>
           </div>
         </div>
 
@@ -201,9 +213,8 @@ export function NowPlayingWidget() {
               )}
               <div className="absolute inset-0 bg-gradient-to-t from-[#101311] via-[#101311]/60 to-transparent" />
               <div className="absolute inset-0 flex items-end justify-between p-2.5">
-                <div className="flex items-center gap-1.5 rounded-full border border-accent/25 bg-black/50 px-2 py-0.5 text-[10px] font-medium text-accent">
-                  <Headphones className="h-3 w-3" />
-                  {isConverting ? 'Converting to MP3' : 'MP3 audio · zero video'}
+                <div className="flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-black/55 px-2 py-0.5 text-[10px] font-medium text-ink">
+                  {isConverting ? 'Preparing audio' : botState?.isPlaying ? 'Playing' : 'Paused'}
                 </div>
                 <div className="flex h-5 items-end gap-0.5" aria-hidden="true">
                   <span className="eq-bar w-1 rounded-full bg-accent" style={{ height: 14, animationPlayState: botState?.isPlaying ? 'running' : 'paused' }} />
@@ -212,13 +223,6 @@ export function NowPlayingWidget() {
                 </div>
               </div>
             </div>
-
-            {isConverting && (
-              <div className="flex items-center gap-2 rounded-lg bg-accent/10 px-2.5 py-2 text-[11px] text-accent">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Converting YouTube to MP3 on server...</span>
-              </div>
-            )}
 
             {durationMs > 0 && (
               <div>
@@ -238,36 +242,43 @@ export function NowPlayingWidget() {
             )}
 
             <div className="flex items-center justify-between rounded-lg bg-white/[0.03] px-1.5 py-1">
-              <button
-                onClick={() => void controlMusic('repeat')}
-                className={cn('flex h-8 items-center gap-1 rounded-md px-2 text-[11px] transition-colors', repeatMode !== 'off' ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink')}
-                title={`Repeat: ${repeatMode === 'off' ? 'Off' : repeatMode === 'all' ? 'All tracks' : 'This track'}`}
-                aria-label="Cycle repeat mode"
-              >
-                {repeatMode === 'one' ? <Repeat1 className="h-3.5 w-3.5" /> : <Repeat className="h-3.5 w-3.5" />}
-                <span>{repeatMode === 'off' ? 'Off' : repeatMode === 'all' ? 'All' : 'One'}</span>
-              </button>
-              <button
-                onClick={() => void controlMusic('shuffle', { shuffle: !shuffleOn })}
-                className={cn('flex h-8 items-center gap-1 rounded-md px-2 text-[11px] transition-colors', shuffleOn ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink')}
-                title={shuffleOn ? 'Shuffle on' : 'Shuffle off'}
-                aria-label="Toggle shuffle"
-              >
-                <Shuffle className="h-3.5 w-3.5" /> {shuffleOn ? 'On' : 'Shuffle'}
-              </button>
-              <button
-                onClick={() => void downloadMp3()}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-white/5 hover:text-accent"
-                title="Download this MP3" aria-label="Download MP3"
-              >
-                <Download className="h-3.5 w-3.5" />
-              </button>
+              <Tip content={repeatMode === 'off' ? 'Repeat: off. Click to repeat all tracks.' : repeatMode === 'all' ? 'Repeat: all tracks. Click to repeat this track.' : 'Repeat: this track. Click to turn repeat off.'}>
+                <button
+                  onClick={() => void controlMusic('repeat')}
+                  className={cn('flex h-8 items-center gap-1 rounded-md px-2 text-[11px] transition-colors', repeatMode !== 'off' ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink')}
+                  aria-label="Cycle repeat mode"
+                >
+                  {repeatMode === 'one' ? <Repeat1 className="h-3.5 w-3.5" /> : <Repeat className="h-3.5 w-3.5" />}
+                  <span>{repeatMode === 'off' ? 'Off' : repeatMode === 'all' ? 'All' : 'One'}</span>
+                </button>
+              </Tip>
+              <Tip content={shuffleOn ? 'Shuffle is on. Click to turn off.' : 'Shuffle the upcoming queue'}>
+                <button
+                  onClick={() => void controlMusic('shuffle', { shuffle: !shuffleOn })}
+                  aria-pressed={shuffleOn}
+                  className={cn('flex h-8 items-center gap-1 rounded-md px-2 text-[11px] transition-colors', shuffleOn ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink')}
+                  aria-label="Toggle shuffle"
+                >
+                  <Shuffle className="h-3.5 w-3.5" /> {shuffleOn ? 'On' : 'Shuffle'}
+                </button>
+              </Tip>
+              <Tip content="Download audio file (MP3)">
+                <button
+                  onClick={() => void downloadMp3()}
+                  className="flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-white/5 hover:text-accent"
+                  aria-label="Download MP3"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </button>
+              </Tip>
             </div>
 
             <div className="flex items-center gap-2">
-              <button onClick={() => setWatchMuted(!watchMuted)} className="text-muted hover:text-accent" title={watchMuted ? 'Unmute music' : 'Mute music'} aria-label="Toggle music mute">
-                {watchMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-              </button>
+              <Tip content={watchMuted ? 'Unmute music' : 'Mute music'}>
+                <button onClick={() => setWatchMuted(!watchMuted)} className="text-muted hover:text-accent" aria-label={watchMuted ? 'Unmute music' : 'Mute music'}>
+                  {watchMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                </button>
+              </Tip>
               <input type="range" min={0} max={1} step={0.05} value={watchVolume} onChange={(e) => setWatchVolume(Number(e.target.value))} className="h-1 flex-1 cursor-pointer" aria-label="Now playing volume" />
               <span className="w-8 text-right text-[10px] text-muted">{Math.round(watchVolume * 100)}%</span>
             </div>
@@ -277,21 +288,20 @@ export function NowPlayingWidget() {
                 Tap to enable sound
               </button>
             )}
-            {musicAudioError && (
-              <div className="rounded-lg bg-danger/12 px-2.5 py-2 text-[10px] leading-snug text-danger">
-                <p className="line-clamp-3">{musicAudioError}</p>
+            {mp3Error && (
+              <div className="rounded-lg bg-danger/12 px-2.5 py-2 text-[10px] leading-snug text-danger" data-testid="player-error-box">
+                <p className="line-clamp-3">{mp3Error}</p>
                 <div className="mt-1 flex items-center gap-2.5">
-                  <button onClick={() => retryMusicAudio(true)} className="font-semibold text-accent underline">Retry MP3</button>
+                  <button onClick={() => retryMusicAudio(true)} className="font-semibold text-accent underline">Retry</button>
                   <button onClick={() => void controlMusic('next')} className="underline">Skip</button>
                 </div>
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-0.5 text-[10px] text-muted">
-              <span className="truncate">Drag anywhere to move</span>
-              <div className="flex items-center gap-2">
-                <button onClick={() => { setExpanded(false); openMusicPanel(); }} className="font-medium text-accent hover:underline">Music panel</button>
-              </div>
+            <div className="flex justify-end pt-0.5 text-[10px] text-muted">
+              <Tip content="Open music search and full queue" shortcut={musicShortcut}>
+                <button onClick={() => { setExpanded(false); openMusicPanel(); }} className="font-medium text-accent hover:underline">Open music panel</button>
+              </Tip>
             </div>
           </div>
         )}
@@ -305,21 +315,35 @@ export function NowPlayingWidget() {
             <p className="truncate text-xs font-semibold text-ink" title={current.title}>{current.title}</p>
             <p className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted">
               {isConverting ? <Loader2 className="h-3 w-3 animate-spin text-accent" /> : <span className={cn('h-1.5 w-1.5 rounded-full', botState?.isPlaying ? 'bg-accent shadow-[0_0_6px_#3A9A6C]' : 'bg-muted/50')} />}
-              <span className="truncate">{isConverting ? 'Converting MP3...' : botState?.isPlaying ? 'Playing MP3' : 'Paused'}{zone ? ` · ${zone.name}` : ''}</span>
+              {musicNeedsTap && botState?.isPlaying ? (
+                <button
+                  onClick={(e) => { e.stopPropagation(); void resumeMusicAudio(); }}
+                  className="truncate font-semibold text-accent underline decoration-accent/50 underline-offset-2 hover:text-accent/80"
+                  data-testid="player-tap-unlock"
+                >
+                  Tap to enable sound
+                </button>
+              ) : (
+                <span className="truncate">{isConverting ? 'Preparing audio...' : mp3Error ? 'Playback error' : botState?.isPlaying ? 'Playing' : 'Paused'}{zone ? ` · ${zone.name}` : ''}</span>
+              )}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
-            <button
-              onClick={() => void controlMusic(botState?.isPlaying ? 'pause' : 'play')}
-              className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-on-accent transition-transform hover:brightness-110 active:scale-95"
-              title={botState?.isPlaying ? 'Pause' : 'Play'} aria-label={botState?.isPlaying ? 'Pause music' : 'Play music'}
-              data-testid="now-playing-play-pause"
-            >
-              {botState?.isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-            </button>
-            <button onClick={() => void controlMusic('next')} className="flex h-9 w-8 items-center justify-center rounded-lg text-muted hover:bg-white/[0.06] hover:text-ink" title="Next track" aria-label="Next track">
-              <SkipForward className="h-4 w-4" />
-            </button>
+            <Tip content={botState?.isPlaying ? 'Pause music for the room' : 'Play music for the room'} shortcut={playPauseShortcut}>
+              <button
+                onClick={() => { if (!botState?.isPlaying) void resumeMusicAudio(); void controlMusic(botState?.isPlaying ? 'pause' : 'play'); }}
+                className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-on-accent transition-transform hover:brightness-110 active:scale-95"
+                aria-label={botState?.isPlaying ? 'Pause music' : 'Play music'}
+                data-testid="now-playing-play-pause"
+              >
+                {botState?.isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+              </button>
+            </Tip>
+            <Tip content="Next track">
+              <button onClick={() => void controlMusic('next')} className="flex h-9 w-8 items-center justify-center rounded-lg text-muted hover:bg-white/[0.06] hover:text-ink" aria-label="Next track">
+                <SkipForward className="h-4 w-4" />
+              </button>
+            </Tip>
           </div>
         </div>
       </div>

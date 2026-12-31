@@ -3,13 +3,17 @@ package bot
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,9 +21,22 @@ import (
 )
 
 // MP3 conversion & disk cache.
-// User flow: pick a song on YouTube -> server downloads best audio via yt-dlp and
-// converts it to a real MP3 file with FFmpeg -> caches it on disk -> serves audio/mpeg
-// with full HTTP Range support. No YouTube iframe or video stream is ever used.
+//
+// Flow: pick a song on YouTube -> server downloads best audio via yt-dlp and
+// converts it to a real MP3 file with FFmpeg -> caches it on disk -> serves
+// audio/mpeg with full HTTP Range support. No YouTube iframe or video stream is
+// ever used.
+//
+// Reliability notes (learned from production failures on small VPS hosts):
+//   - yt-dlp's standalone Linux build is a PyInstaller one-file binary that
+//     unpacks ~60 MB into $TMPDIR on every run. Pointing TMPDIR at our own
+//     volume-backed scratch dir keeps it away from small/noexec/full /tmp mounts
+//     and lets us clean abandoned extractions.
+//   - Errors must never be swallowed: every failure returns a human-readable
+//     reason extracted from yt-dlp/ffmpeg output (logged in full, truncated in
+//     the API response) so the UI can tell the user what actually happened.
+//   - Conversion runs detached from HTTP requests and is deduplicated per video
+//     ID, so ten listeners starting the same track trigger one conversion.
 
 type MP3StatusInfo struct {
 	VideoID   string `json:"videoId"`
@@ -27,6 +44,12 @@ type MP3StatusInfo struct {
 	Message   string `json:"message,omitempty"`
 	SizeBytes int64  `json:"sizeBytes,omitempty"`
 	Cached    bool   `json:"cached"`
+}
+
+type ytMeta struct {
+	Title     string `json:"title"`
+	Duration  int    `json:"duration"`
+	Thumbnail string `json:"thumbnail"`
 }
 
 type mp3Job struct {
@@ -37,6 +60,14 @@ type mp3Job struct {
 	size   int64
 	closed bool
 }
+
+const (
+	mp3MetaPrefix    = "NEBULA_META\x1f"
+	mp3MinFileBytes  = 2048
+	mp3AttemptBudget = 300 * time.Second
+	mp3RetryBudget   = 180 * time.Second
+	mp3JobTimeout    = 20 * time.Minute
+)
 
 func (s *Service) initMP3() {
 	s.mp3InitOnce.Do(func() {
@@ -50,19 +81,50 @@ func (s *Service) initMP3() {
 			n = 1
 		}
 		s.mp3CacheDir = dir
+		s.mp3TmpDir = filepath.Join(dir, "tmp")
+		_ = os.MkdirAll(s.mp3TmpDir, 0o755)
 		s.mp3Jobs = map[string]*mp3Job{}
 		s.mp3Sem = make(chan struct{}, n)
-		// Clean up abandoned temp conversion folders from earlier runs.
-		if entries, err := os.ReadDir(dir); err == nil {
-			for _, e := range entries {
-				if e.IsDir() && strings.HasPrefix(e.Name(), "tmp-") {
-					if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 2*time.Hour {
-						_ = os.RemoveAll(filepath.Join(dir, e.Name()))
-					}
+		s.cleanStaleWorkDirs()
+		// Log tool availability once at boot (stat only — never executes anything here).
+		for _, tool := range []struct{ env, name string }{{"YT_DLP_PATH", "yt-dlp"}, {"FFMPEG_PATH", "ffmpeg"}} {
+			if p, err := resolveTool(tool.env, tool.name); err != nil {
+				slog.Warn("music converter tool unavailable", "tool", tool.name, "error", err)
+			} else {
+				slog.Info("music converter tool ready", "tool", tool.name, "path", p)
+			}
+		}
+		if q := qjsArgs(); len(q) == 2 {
+			slog.Info("music converter JS runtime ready", "path", strings.TrimPrefix(q[1], "quickjs:"))
+		} else {
+			slog.Info("music converter JS runtime not found (yt-dlp will use JS-less clients)")
+		}
+	})
+}
+
+// cleanStaleWorkDirs removes abandoned scratch directories from earlier runs.
+func (s *Service) cleanStaleWorkDirs() {
+	if entries, err := os.ReadDir(s.mp3CacheDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), "tmp-") {
+				if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 2*time.Hour {
+					_ = os.RemoveAll(filepath.Join(s.mp3CacheDir, e.Name()))
 				}
 			}
 		}
-	})
+	}
+	if s.mp3TmpDir == "" {
+		return
+	}
+	if entries, err := os.ReadDir(s.mp3TmpDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), "_MEI") {
+				if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 30*time.Minute {
+					_ = os.RemoveAll(filepath.Join(s.mp3TmpDir, e.Name()))
+				}
+			}
+		}
+	}
 }
 
 func (s *Service) mp3Bitrate() string {
@@ -87,7 +149,7 @@ func (s *Service) cachedMP3(videoID string) (string, bool) {
 	s.initMP3()
 	p := mp3CacheFile(s.mp3CacheDir, videoID)
 	info, err := os.Stat(p)
-	if err != nil || info.Size() < 2048 {
+	if err != nil || info.IsDir() || info.Size() < mp3MinFileBytes {
 		return "", false
 	}
 	now := time.Now()
@@ -95,33 +157,95 @@ func (s *Service) cachedMP3(videoID string) (string, bool) {
 	return p, true
 }
 
-func findBinary(envKey string, name string) string {
+// isExecutableFile reports whether p is a regular file we are allowed to execute.
+func isExecutableFile(p string) bool {
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return info.Mode().Perm()&0o111 != 0
+}
+
+// resolveTool locates a required external binary. An explicitly configured path
+// (env key) must exist and be executable; otherwise we fall back to PATH.
+func resolveTool(envKey, name string) (string, error) {
 	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
-		return v
+		if isExecutableFile(v) {
+			return v, nil
+		}
+		return "", fmt.Errorf("%s is set to %q but that file is missing or not executable on the server", envKey, v)
 	}
-	if p, err := exec.LookPath(name); err == nil {
-		return p
+	for _, cand := range []string{name, name + ".exe"} {
+		if p, err := exec.LookPath(cand); err == nil && isExecutableFile(p) {
+			return p, nil
+		}
 	}
-	if p, err := exec.LookPath(name + ".exe"); err == nil {
-		return p
+	return "", fmt.Errorf("%s is not installed on the server", name)
+}
+
+// findBinary returns the resolved tool path, or "" when unavailable.
+func findBinary(envKey string, name string) string {
+	p, err := resolveTool(envKey, name)
+	if err != nil {
+		return ""
 	}
-	if p, err := exec.LookPath("/usr/local/bin/" + name); err == nil {
-		return p
+	return p
+}
+
+// mergeEnv replaces or appends key=value pairs in a copy of base.
+func mergeEnv(base []string, kv ...string) []string {
+	out := make([]string, 0, len(base)+len(kv))
+	replace := map[string]bool{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		replace[envKeyOf(kv[i])] = true
 	}
-	return ""
+	for _, e := range base {
+		if replace[envKeyOf(e)] {
+			continue
+		}
+		out = append(out, e)
+	}
+	return append(out, kv...)
+}
+
+func envKeyOf(kv string) string {
+	if i := strings.IndexByte(kv, '='); i >= 0 {
+		return strings.ToUpper(kv[:i])
+	}
+	return strings.ToUpper(kv)
+}
+
+// ytdlpEnv builds the environment for yt-dlp/ffmpeg child processes: CA trust
+// for TLS, a writable scratch dir on the MP3 volume for PyInstaller extraction,
+// and a persistent cache dir so player scripts survive between conversions.
+func (s *Service) ytdlpEnv() []string {
+	env := append([]string{}, os.Environ()...)
+	kv := []string{"PYTHONUTF8=1", "PYTHONIOENCODING=utf-8"}
+	kv = append(kv, caEnv()...)
+	if s.mp3TmpDir != "" {
+		_ = os.MkdirAll(s.mp3TmpDir, 0o755)
+		kv = append(kv, "TMPDIR="+s.mp3TmpDir, "TEMP="+s.mp3TmpDir, "TMP="+s.mp3TmpDir)
+	}
+	if s.mp3CacheDir != "" {
+		cacheDir := filepath.Join(s.mp3CacheDir, "cache")
+		_ = os.MkdirAll(cacheDir, 0o755)
+		kv = append(kv, "XDG_CACHE_HOME="+cacheDir)
+	}
+	return mergeEnv(env, kv...)
 }
 
 func qjsArgs() []string {
 	p := strings.TrimSpace(os.Getenv("QJS_PATH"))
-	if p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return []string{"--js-runtimes", "quickjs:" + p}
-		}
+	if p == "" || !isExecutableFile(p) {
+		p = findBinary("", "qjs")
 	}
-	if q := findBinary("", "qjs"); q != "" {
-		return []string{"--js-runtimes", "quickjs:" + q}
+	if p == "" {
+		return nil
 	}
-	return nil
+	return []string{"--js-runtimes", "quickjs:" + p}
 }
 
 // EnsureMP3Async warms the MP3 cache in the background without blocking the caller.
@@ -276,25 +400,33 @@ func (s *Service) cleanupMP3Cache(protect string) {
 	}
 }
 
+// mp3Attempts are the yt-dlp extraction strategies tried in order. Client names
+// are valid for yt-dlp 2026.x; the first attempt uses yt-dlp's own defaults.
+func (s *Service) mp3Attempts() [][]string {
+	return [][]string{
+		{},
+		{"--extractor-args", "youtube:player_client=web_safari,tv,web_embedded", "--impersonate", "chrome"},
+		{"--extractor-args", "youtube:player_client=android_vr,ios,mweb", "--impersonate", "chrome"},
+		{"--extractor-args", "youtube:player_client=web_embedded,web_safari,tv_simply"},
+	}
+}
+
 func (s *Service) runMP3Job(videoID string, job *mp3Job) {
 	defer func() {
 		if r := recover(); r != nil {
-			s.mp3Mu.Lock()
-			job.err = fmt.Errorf("MP3 conversion failed unexpectedly")
-			job.closed = true
-			close(job.done)
-			s.mp3Mu.Unlock()
+			slog.Error("MP3 job panicked", "video", videoID, "panic", r)
+			s.failMP3Job(videoID, job, errors.New("MP3 conversion failed unexpectedly on the server."))
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), mp3JobTimeout)
 	defer cancel()
 
 	select {
 	case s.mp3Sem <- struct{}{}:
 		defer func() { <-s.mp3Sem }()
 	case <-ctx.Done():
-		s.finishMP3Job(job, "", 0, errors.New("MP3 conversion timed out in queue."))
+		s.failMP3Job(videoID, job, errors.New("MP3 conversion timed out in queue."))
 		return
 	}
 
@@ -302,48 +434,46 @@ func (s *Service) runMP3Job(videoID string, job *mp3Job) {
 	job.state = "converting"
 	s.mp3Mu.Unlock()
 
-	ffmpegPath := findBinary("FFMPEG_PATH", "ffmpeg")
-	if ffmpegPath == "" {
-		s.finishMP3Job(job, "", 0, errors.New("MP3 converter is not installed on the server (ffmpeg missing)."))
+	ffmpegPath, err := resolveTool("FFMPEG_PATH", "ffmpeg")
+	if err != nil {
+		s.failMP3Job(videoID, job, fmt.Errorf("MP3 converter is not available on the server: %v", err))
 		return
 	}
-	ytPath := findBinary("YT_DLP_PATH", "yt-dlp")
-	if ytPath == "" {
-		s.finishMP3Job(job, "", 0, errors.New("yt-dlp is not installed on the server."))
+	ytPath, err := resolveTool("YT_DLP_PATH", "yt-dlp")
+	if err != nil {
+		s.failMP3Job(videoID, job, fmt.Errorf("YouTube downloader is not available on the server: %v", err))
 		return
 	}
 
 	tmpRoot, err := os.MkdirTemp(s.mp3CacheDir, "tmp-"+videoID+"-")
 	if err != nil {
-		s.finishMP3Job(job, "", 0, err)
+		s.failMP3Job(videoID, job, fmt.Errorf("could not create a conversion workspace (check disk space): %v", err))
 		return
 	}
 	defer os.RemoveAll(tmpRoot)
 
-	attempts := [][]string{
-		{},
-		{"--extractor-args", "youtube:player_client=tv_embedded,web_embedded,mweb", "--impersonate", "chrome"},
-		{"--extractor-args", "youtube:player_client=android_vr,ios,mweb", "--impersonate", "chrome"},
-		{"--extractor-args", "youtube:player_client=tv_embedded,android_vr,web_safari"},
-	}
-
 	var lastErr error
-	for i, extra := range attempts {
+	var meta ytMeta
+	for i, extra := range s.mp3Attempts() {
+		if ctx.Err() != nil {
+			break
+		}
 		attemptDir := filepath.Join(tmpRoot, "a"+strconv.Itoa(i))
 		_ = os.MkdirAll(attemptDir, 0o755)
-		timeout := 75 * time.Second
+		timeout := mp3RetryBudget
 		if i == 0 {
-			timeout = 95 * time.Second
+			timeout = mp3AttemptBudget
 		}
-		p, err := s.convertMP3Once(ctx, ytPath, ffmpegPath, attemptDir, videoID, timeout, extra...)
+		p, m, err := s.convertMP3Once(ctx, ytPath, ffmpegPath, attemptDir, videoID, timeout, extra...)
 		if err == nil && p != "" {
+			if m.Title != "" || m.Duration > 0 {
+				meta = m
+			}
 			outPath := mp3CacheFile(s.mp3CacheDir, videoID)
-			_ = os.Remove(outPath)
-			if renErr := os.Rename(p, outPath); renErr != nil {
-				if cpErr := copyFile(p, outPath); cpErr != nil {
-					lastErr = cpErr
-					continue
-				}
+			if instErr := installMP3File(p, outPath); instErr != nil {
+				lastErr = instErr
+				slog.Warn("MP3 install failed", "video", videoID, "error", instErr)
+				continue
 			}
 			s.cleanupMP3Cache(outPath)
 			info, _ := os.Stat(outPath)
@@ -351,8 +481,14 @@ func (s *Service) runMP3Job(videoID string, job *mp3Job) {
 			if info != nil {
 				sz = info.Size()
 			}
-			slog.Info("MP3 ready", "video", videoID, "sizeBytes", sz, "attempt", i+1)
+			if meta.Duration <= 0 {
+				if d := probeMP3Duration(ffmpegPath, outPath); d > 0 {
+					meta.Duration = d
+				}
+			}
+			slog.Info("MP3 ready", "video", videoID, "sizeBytes", sz, "attempt", i+1, "durationSeconds", meta.Duration, "title", meta.Title)
 			s.finishMP3Job(job, outPath, sz, nil)
+			s.onMP3Ready(videoID, meta)
 			return
 		}
 		lastErr = err
@@ -360,23 +496,43 @@ func (s *Service) runMP3Job(videoID string, job *mp3Job) {
 	}
 
 	// Optional Piped audio fallback (downloaded server-side and converted to MP3 by ffmpeg).
-	if p, perr := s.convertPipedToMP3(ctx, ffmpegPath, tmpRoot, videoID); perr == nil && p != "" {
-		outPath := mp3CacheFile(s.mp3CacheDir, videoID)
-		_ = os.Remove(outPath)
-		if os.Rename(p, outPath) == nil {
-			s.cleanupMP3Cache(outPath)
-			info, _ := os.Stat(outPath)
-			var sz int64
-			if info != nil {
-				sz = info.Size()
+	if ctx.Err() == nil {
+		if p, perr := s.convertPipedToMP3(ctx, ffmpegPath, tmpRoot, videoID); perr == nil && p != "" {
+			outPath := mp3CacheFile(s.mp3CacheDir, videoID)
+			if instErr := installMP3File(p, outPath); instErr == nil {
+				s.cleanupMP3Cache(outPath)
+				info, _ := os.Stat(outPath)
+				var sz int64
+				if info != nil {
+					sz = info.Size()
+				}
+				if meta.Duration <= 0 {
+					if d := probeMP3Duration(ffmpegPath, outPath); d > 0 {
+						meta.Duration = d
+					}
+				}
+				slog.Info("MP3 ready via Piped fallback", "video", videoID, "sizeBytes", sz)
+				s.finishMP3Job(job, outPath, sz, nil)
+				s.onMP3Ready(videoID, meta)
+				return
+			} else {
+				slog.Warn("Piped MP3 install failed", "video", videoID, "error", instErr)
 			}
-			s.finishMP3Job(job, outPath, sz, nil)
-			return
 		}
 	}
 
-	msg := cleanYTDLPError(lastErr)
-	s.finishMP3Job(job, "", 0, errors.New(msg))
+	msg := "YouTube conversion failed. Try another track."
+	if lastErr != nil && strings.TrimSpace(lastErr.Error()) != "" {
+		msg = lastErr.Error()
+	}
+	s.failMP3Job(videoID, job, errors.New(msg))
+}
+
+// failMP3Job records the failure and pauses rooms whose current track could not
+// be converted so the shared clock never drifts on a silent track.
+func (s *Service) failMP3Job(videoID string, job *mp3Job, err error) {
+	s.finishMP3Job(job, "", 0, err)
+	s.onMP3Failed(videoID)
 }
 
 func (s *Service) finishMP3Job(job *mp3Job, path string, size int64, err error) {
@@ -397,42 +553,189 @@ func (s *Service) finishMP3Job(job *mp3Job, path string, size int64, err error) 
 	close(job.done)
 }
 
-func cleanYTDLPError(err error) string {
-	if err == nil {
-		return "Could not convert this track to MP3."
+// onMP3Ready fills in real title/duration metadata for every queue entry that
+// references this video and pushes fresh state to rooms where it is playing.
+func (s *Service) onMP3Ready(videoID string, meta ytMeta) {
+	if s.pool == nil {
+		return
 	}
-	msg := err.Error()
-	lines := strings.Split(msg, "\n")
-	var chosen string
-	for _, ln := range lines {
-		ln = strings.TrimSpace(ln)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	title := sanitizeTitle(meta.Title)
+	thumb := ""
+	if strings.HasPrefix(meta.Thumbnail, "https://") {
+		thumb = meta.Thumbnail
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE bot_items
+		SET title = CASE
+				WHEN $2 <> '' AND (title = '' OR title = 'YouTube · ' || $1 OR title = 'YouTube - ' || $1 OR title = $1)
+				THEN $2 ELSE title END,
+			duration_seconds = CASE WHEN duration_seconds = 0 AND $3 > 0 THEN $3 ELSE duration_seconds END,
+			thumbnail_url = CASE WHEN thumbnail_url = '' AND $4 <> '' THEN $4 ELSE thumbnail_url END
+		WHERE source_type = 'youtube' AND source_id = $1`,
+		videoID, title, meta.Duration, thumb); err != nil {
+		slog.Warn("update track metadata failed", "video", videoID, "error", err)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT s.room_id::text
+		FROM room_bot_state s JOIN bot_items i ON i.id = s.current_item_id
+		WHERE i.source_type = 'youtube' AND i.source_id = $1`, videoID)
+	if err != nil {
+		return
+	}
+	var rooms []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			rooms = append(rooms, id)
+		}
+	}
+	rows.Close()
+
+	for _, roomID := range rooms {
+		// If this room was paused because this exact video failed, resume now that it converted.
+		if s.rdb != nil {
+			if v, err := s.rdb.Get(ctx, pauseMarkerKey(roomID)).Result(); err == nil && v == videoID {
+				_ = s.rdb.Del(ctx, pauseMarkerKey(roomID)).Err()
+				if _, err := s.pool.Exec(ctx, `
+					UPDATE room_bot_state
+					SET is_playing = TRUE, position_ms = 0, started_at = NOW(), updated_at = NOW()
+					WHERE room_id = $1 AND current_item_id IN (
+						SELECT id FROM bot_items WHERE room_id = $1 AND source_type = 'youtube' AND source_id = $2
+					)`, roomID, videoID); err == nil {
+					slog.Info("auto-resumed room after successful conversion", "room", roomID, "video", videoID)
+				}
+			}
+		}
+		if s.bus != nil {
+			_, _ = s.publish(ctx, roomID)
+		}
+	}
+}
+
+// onMP3Failed pauses any room that is currently "playing" this video and marks
+// the room so a later successful retry resumes automatically.
+func (s *Service) onMP3Failed(videoID string) {
+	if s.pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT s.room_id::text
+		FROM room_bot_state s JOIN bot_items i ON i.id = s.current_item_id
+		WHERE s.is_playing = TRUE AND i.source_type = 'youtube' AND i.source_id = $1`, videoID)
+	if err != nil {
+		return
+	}
+	var rooms []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			rooms = append(rooms, id)
+		}
+	}
+	rows.Close()
+	for _, roomID := range rooms {
+		_, err := s.pool.Exec(ctx, `
+			UPDATE room_bot_state
+			SET is_playing = FALSE,
+				position_ms = position_ms + CASE WHEN started_at IS NOT NULL
+					THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000 AS BIGINT)) ELSE 0 END,
+				started_at = NULL, updated_at = NOW()
+			WHERE room_id = $1 AND is_playing = TRUE`, roomID)
+		if err != nil {
+			continue
+		}
+		if s.rdb != nil {
+			_ = s.rdb.Set(ctx, pauseMarkerKey(roomID), videoID, time.Hour).Err()
+		}
+		slog.Warn("paused room: current track failed to convert", "room", roomID, "video", videoID)
+		if s.bus != nil {
+			_, _ = s.publish(ctx, roomID)
+		}
+	}
+}
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
+// stripExecWrapper removes the `yt-dlp: exit status N (` prefix and trailing `)`
+// that exec errors are wrapped in when an error string is re-parsed.
+func stripExecWrapper(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "yt-dlp: exit status ") || strings.HasPrefix(s, "yt-dlp: signal: ") {
+		if i := strings.Index(s, " ("); i > 0 {
+			s = s[i+2:]
+		}
+	}
+	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), ")"))
+	return s
+}
+
+// summarizeYTDLPError turns raw yt-dlp/ffmpeg stderr into a short, readable
+// reason. It never returns an empty or generic placeholder when real output
+// exists — the previous implementation dropped the message whenever stderr
+// ended with a newline, which hid every production failure.
+func summarizeYTDLPError(stderrText string, runErr error) string {
+	clean := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(stderrText, ""))
+	lines := strings.Split(clean, "\n")
+	chosen := ""
+	for _, raw := range lines {
+		ln := strings.TrimSpace(raw)
 		if ln == "" {
 			continue
 		}
+		lower := strings.ToLower(ln)
 		if idx := strings.LastIndex(ln, "ERROR: "); idx >= 0 {
-			chosen = strings.TrimSpace(ln[idx+7:])
-		} else if idx := strings.LastIndex(ln, "yt-dlp: error: "); idx >= 0 {
-			chosen = strings.TrimSpace(ln[idx+len("yt-dlp: error: "):])
+			if d := strings.TrimSpace(ln[idx+len("ERROR: "):]); d != "" {
+				chosen = d
+			}
+		} else if idx := strings.LastIndex(lower, "error: "); idx >= 0 {
+			if d := strings.TrimSpace(ln[idx+len("error: "):]); d != "" {
+				chosen = d
+			}
 		}
 	}
 	if chosen == "" {
 		for i := len(lines) - 1; i >= 0; i-- {
-			last := strings.TrimSpace(lines[i])
-			if last == "" || strings.HasPrefix(last, "Usage:") {
+			ln := strings.TrimSpace(lines[i])
+			if ln == "" || ln == ")" || ln == "(" || strings.HasPrefix(ln, "Usage:") {
 				continue
 			}
-			last = strings.TrimPrefix(last, "yt-dlp: ")
-			chosen = strings.TrimSpace(strings.TrimSuffix(last, ")"))
+			cand := stripExecWrapper(ln)
+			if cand == "" {
+				cand = ln
+			}
+			chosen = cand
 			break
 		}
 	}
-	if len(chosen) > 240 {
-		chosen = chosen[:240]
+	chosen = strings.TrimSpace(strings.TrimPrefix(chosen, "yt-dlp: "))
+	if chosen == "" && runErr != nil {
+		if errors.Is(runErr, context.DeadlineExceeded) {
+			return "YouTube took too long to respond. Try again."
+		}
+		chosen = runErr.Error()
+	}
+	chosen = strings.Join(strings.Fields(chosen), " ")
+	if r := []rune(chosen); len(r) > 280 {
+		chosen = string(r[:280]) + "…"
 	}
 	if chosen == "" {
-		return "Could not convert this YouTube track to MP3 right now. Try another track."
+		return "YouTube conversion failed. Try another track."
 	}
 	return chosen
+}
+
+// cleanYTDLPError keeps compatibility with older call sites/tests.
+func cleanYTDLPError(err error) string {
+	if err == nil {
+		return "Could not convert this track to MP3."
+	}
+	return summarizeYTDLPError(err.Error(), nil)
 }
 
 // mp3YTDLPArgs builds the full argument list for MP3 conversion. Kept separate from
@@ -440,14 +743,17 @@ func cleanYTDLPError(err error) string {
 // real installed yt-dlp binary without downloading a video.
 func (s *Service) mp3YTDLPArgs(attemptDir, videoID, ffmpegPath string, extra ...string) []string {
 	args := []string{
-		"--no-cache-dir", "--no-warnings", "--force-ipv4", "--socket-timeout", "15",
+		"--no-warnings", "--force-ipv4", "--socket-timeout", "15",
 		"--no-playlist", "--ignore-config",
+		"--retries", "3", "--extractor-retries", "3", "--fragment-retries", "3",
 	}
 	args = append(args, qjsArgs()...)
-	args = append(args, "-f", "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best")
-	args = append(args, "--extractor-retries", "2")
+	args = append(args, "-f", "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio[acodec!=none]/bestaudio/best")
 	args = append(args, extra...)
 	args = append(args, extraYTDLPArgs()...)
+	// --no-simulate + --print: emit one metadata line while still downloading and
+	// converting. Title/thumbnail are JSON-encoded so any characters are safe.
+	args = append(args, "--no-simulate", "--print", mp3MetaPrefix+"%(id)s\x1f%(title)j\x1f%(duration)s\x1f%(thumbnail)j")
 	args = append(args,
 		"-x", "--audio-format", "mp3", "--audio-quality", s.mp3Bitrate(),
 		"--ffmpeg-location", ffmpegPath,
@@ -459,7 +765,8 @@ func (s *Service) mp3YTDLPArgs(attemptDir, videoID, ffmpegPath string, extra ...
 
 // stripUnsupportedFlag removes an option yt-dlp rejected as `no such option: --foo`
 // (and its value when it takes one), so optional flags from newer/older yt-dlp builds
-// never fail the whole conversion or waste all 4 attempt strategies.
+// never fail the whole conversion or waste all attempt strategies. It reports false
+// when the named flag is not actually present in args (prevents pointless retries).
 func stripUnsupportedFlag(args []string, stderrText string) ([]string, string, bool) {
 	idx := strings.Index(stderrText, "no such option: ")
 	if idx < 0 {
@@ -477,8 +784,10 @@ func stripUnsupportedFlag(args []string, stderrText string) ([]string, string, b
 		return args, "", false
 	}
 	out := make([]string, 0, len(args))
+	removed := false
 	for i := 0; i < len(args); i++ {
 		if args[i] == flag {
+			removed = true
 			// Drop value token too if this option takes a following value (not another --flag).
 			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") && optionTakesValue(flag) {
 				i++
@@ -487,59 +796,213 @@ func stripUnsupportedFlag(args []string, stderrText string) ([]string, string, b
 		}
 		out = append(out, args[i])
 	}
+	if !removed {
+		return args, "", false
+	}
 	return out, flag, true
 }
 
 func optionTakesValue(flag string) bool {
 	switch flag {
-	case "--js-runtimes", "--impersonate", "--extractor-args", "--extractor-retries",
+	case "--js-runtimes", "--impersonate", "--extractor-args", "--extractor-retries", "--retries", "--fragment-retries",
 		"--ffmpeg-location", "--audio-format", "--audio-quality", "--socket-timeout",
-		"--sleep-requests", "--ca-certificates":
+		"--sleep-requests", "--ca-certificates", "--print", "--format", "--output", "--user-agent", "--proxy":
 		return true
 	}
 	return false
 }
 
-func (s *Service) convertMP3Once(parent context.Context, ytPath, ffmpegPath, attemptDir, videoID string, timeout time.Duration, extra ...string) (string, error) {
+// parseYTDLPMeta extracts the metadata line printed by --print.
+func parseYTDLPMeta(stdout string) ytMeta {
+	var meta ytMeta
+	for _, raw := range strings.Split(stdout, "\n") {
+		line := strings.TrimSpace(raw)
+		if !strings.HasPrefix(line, strings.TrimSpace(mp3MetaPrefix)) {
+			continue
+		}
+		parts := strings.Split(strings.TrimPrefix(line, strings.TrimSpace(mp3MetaPrefix)), "\x1f")
+		if len(parts) < 4 {
+			continue
+		}
+		var title, thumb string
+		if json.Unmarshal([]byte(parts[1]), &title) != nil {
+			title = strings.Trim(parts[1], "\"")
+		}
+		if json.Unmarshal([]byte(parts[3]), &thumb) != nil {
+			thumb = strings.Trim(parts[3], "\"")
+		}
+		dur, _ := strconv.ParseFloat(parts[2], 64)
+		meta.Title = sanitizeTitle(title)
+		meta.Duration = int(dur + 0.5)
+		if strings.HasPrefix(thumb, "https://") {
+			meta.Thumbnail = thumb
+		}
+	}
+	return meta
+}
+
+// findConvertedMP3 looks for a finished MP3 in the attempt directory.
+func findConvertedMP3(dir string) (string, int64) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", 0
+	}
+	var best string
+	var bestSize int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := strings.ToLower(e.Name())
+		if !strings.HasSuffix(name, ".mp3") || strings.Contains(name, ".part") {
+			continue
+		}
+		full := filepath.Join(dir, e.Name())
+		info, err := os.Stat(full)
+		if err != nil || info.Size() < mp3MinFileBytes {
+			continue
+		}
+		if best == "" || info.Size() > bestSize {
+			best, bestSize = full, info.Size()
+		}
+	}
+	return best, bestSize
+}
+
+// isValidMP3 checks that a converted file actually looks like MP3 audio (ID3 tag
+// or MPEG frame sync) instead of an HTML error page saved with an .mp3 suffix.
+func isValidMP3(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() < mp3MinFileBytes {
+		return false
+	}
+	head := make([]byte, 3)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return false
+	}
+	if string(head) == "ID3" {
+		return true
+	}
+	return head[0] == 0xFF && head[1]&0xE0 == 0xE0
+}
+
+// installMP3File atomically replaces dst with src via a temp file + rename so
+// concurrent <audio> readers never observe a missing or half-written file.
+func installMP3File(src, dst string) error {
+	if !isValidMP3(src) {
+		return errors.New("converted file is not a valid MP3")
+	}
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, ".mp3-install-*")
+	if err != nil {
+		return fmt.Errorf("could not write MP3 cache: %w", err)
+	}
+	tmpName := tmp.Name()
+	in, err := os.Open(src)
+	if err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	_, cpErr := io.Copy(tmp, in)
+	_ = in.Close()
+	closeErr := tmp.Close()
+	if cpErr != nil || closeErr != nil {
+		_ = os.Remove(tmpName)
+		if cpErr != nil {
+			return cpErr
+		}
+		return closeErr
+	}
+	_ = os.Chmod(tmpName, 0o644)
+	if err := os.Rename(tmpName, dst); err != nil {
+		// Windows cannot rename over an existing file; remove then rename.
+		_ = os.Remove(dst)
+		if err2 := os.Rename(tmpName, dst); err2 != nil {
+			_ = os.Remove(tmpName)
+			return err2
+		}
+	}
+	return nil
+}
+
+var ffDurationRe = regexp.MustCompile(`Duration:\s*(\d+):(\d+):(\d+)(?:\.\d+)?`)
+
+// probeMP3Duration reads the real track length from the MP3 header using ffmpeg.
+// Used when yt-dlp metadata is unavailable (e.g. Piped fallback) so seek bars
+// and server-side auto-advance always know the duration.
+func probeMP3Duration(ffmpegPath, path string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-i", path)
+	out, _ := cmd.CombinedOutput()
+	m := ffDurationRe.FindSubmatch(out)
+	if m == nil {
+		return 0
+	}
+	h, _ := strconv.Atoi(string(m[1]))
+	mi, _ := strconv.Atoi(string(m[2]))
+	sec, _ := strconv.Atoi(string(m[3]))
+	total := h*3600 + mi*60 + sec
+	if total < 0 {
+		return 0
+	}
+	return total
+}
+
+func (s *Service) convertMP3Once(parent context.Context, ytPath, ffmpegPath, attemptDir, videoID string, timeout time.Duration, extra ...string) (string, ytMeta, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	args := s.mp3YTDLPArgs(attemptDir, videoID, ffmpegPath, extra...)
-	var lastErrText string
-	for tries := 0; tries < 3; tries++ {
+	var lastErr error
+	for tries := 0; tries < 4; tries++ {
 		cmd := exec.CommandContext(ctx, ytPath, args...)
-		if env := caEnv(); len(env) > 0 {
-			cmd.Env = append(os.Environ(), env...)
-		}
+		cmd.Env = s.ytdlpEnv()
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 		runErr := cmd.Run()
 
-		entries, _ := os.ReadDir(attemptDir)
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".mp3") || strings.Contains(e.Name(), ".part") {
-				continue
-			}
-			full := filepath.Join(attemptDir, e.Name())
-			if info, err := os.Stat(full); err == nil && info.Size() >= 2048 {
-				return full, nil
-			}
+		if p, _ := findConvertedMP3(attemptDir); p != "" {
+			// yt-dlp can emit a valid MP3 and still exit non-zero on non-fatal
+			// secondary warnings; the produced file is what matters.
+			return p, parseYTDLPMeta(stdout.String()), nil
 		}
-
-		if runErr != nil {
-			// Exit status 2 = option parsing error -> strip offending optional flag and retry immediately.
-			if nextArgs, badFlag, ok := stripUnsupportedFlag(args, stderr.String()); ok {
-				slog.Warn("stripping unsupported yt-dlp flag and retrying", "flag", badFlag)
-				args = nextArgs
-				continue
-			}
-			lastErrText = fmt.Sprintf("yt-dlp: %v (%s)", runErr, stderr.String())
-			return "", errors.New(lastErrText)
+		if runErr == nil {
+			lastErr = errors.New("yt-dlp finished without producing an MP3 file")
+			break
 		}
-		return "", errors.New("MP3 file was not produced by yt-dlp")
+		if nextArgs, badFlag, ok := stripUnsupportedFlag(args, stderr.String()); ok {
+			slog.Warn("stripping unsupported yt-dlp flag and retrying", "flag", badFlag)
+			args = nextArgs
+			continue
+		}
+		if ctx.Err() != nil {
+			detail := summarizeYTDLPError(stderr.String(), nil)
+			if detail == "YouTube conversion failed. Try another track." || detail == "" {
+				detail = fmt.Sprintf("YouTube took too long to respond (timed out after %s)", timeout)
+			}
+			lastErr = errors.New(detail)
+			break
+		}
+		raw := stderr.String()
+		if len(raw) > 4000 {
+			raw = raw[len(raw)-4000:]
+		}
+		slog.Warn("yt-dlp stderr", "video", videoID, "runError", runErr.Error(), "stderr", raw)
+		lastErr = errors.New(summarizeYTDLPError(stderr.String(), runErr))
+		break
 	}
-	return "", fmt.Errorf("yt-dlp flag error after retries (%s)", cleanYTDLPError(errors.New(lastErrText)))
+	if lastErr == nil {
+		lastErr = errors.New("YouTube conversion failed. Try another track.")
+	}
+	return "", ytMeta{}, lastErr
 }
 
 func (s *Service) convertPipedToMP3(ctx context.Context, ffmpegPath, tmpRoot, videoID string) (string, error) {
@@ -550,43 +1013,18 @@ func (s *Service) convertPipedToMP3(ctx context.Context, ffmpegPath, tmpRoot, vi
 	dir := filepath.Join(tmpRoot, "piped")
 	_ = os.MkdirAll(dir, 0o755)
 	out := filepath.Join(dir, "track.mp3")
-	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, ffmpegPath, "-hide_banner", "-loglevel", "error", "-y",
 		"-user_agent", "Mozilla/5.0", "-i", ra.URL, "-vn", "-codec:a", "libmp3lame", "-b:a", s.mp3Bitrate(), out)
+	cmd.Env = s.ytdlpEnv()
 	if b, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("ffmpeg piped conversion failed: %s", string(b))
+		return "", fmt.Errorf("ffmpeg piped conversion failed: %s", summarizeYTDLPError(string(b), err))
 	}
-	if info, err := os.Stat(out); err == nil && info.Size() >= 2048 {
+	if info, err := os.Stat(out); err == nil && info.Size() >= mp3MinFileBytes {
 		return out, nil
 	}
 	return "", errors.New("piped MP3 missing")
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	buf := make([]byte, 64*1024)
-	for {
-		n, rerr := in.Read(buf)
-		if n > 0 {
-			if _, werr := out.Write(buf[:n]); werr != nil {
-				out.Close()
-				return werr
-			}
-		}
-		if rerr != nil {
-			break
-		}
-	}
-	return out.Close()
 }
 
 // pickRandomIndex returns a random index in [0, n). Isolated for testability.

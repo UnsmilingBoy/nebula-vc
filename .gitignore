@@ -9,6 +9,7 @@ server/*.exe
 desktop/build/bin/
 desktop/build/windows/installer/
 .tools/
+.tmp-tools/
 
 # Frontend
 client/node_modules/

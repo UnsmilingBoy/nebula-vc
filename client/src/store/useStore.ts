@@ -1,20 +1,31 @@
 import { create } from 'zustand';
 import type {
-  BotState, DMThread, MP3Status, Message, Participant, PresencePatch, Room, Server, ServerMember, SessionInfo, User,
+  BotState, DMThread, MP3Status, Message, MessageAttachment, Participant, PresencePatch, Room, Server, ServerEmote, ServerMember, SessionInfo, User,
 } from '@/types/models';
 import { getClient, getLiveClient, useDemoMode, useLiveMode } from '@/services/runtime';
 import { ApiError, DEFAULT_SERVER_ORIGIN, HttpNebulaClient, isWails } from '@/services/http-client';
 import { DEFAULT_HOTKEYS, isHotkeyConflict, loadHotkeys, saveHotkeys, type HotkeyMap } from '@/services/hotkeys';
 import type { LiveKitSession } from '@/services/livekit-session';
 import { normalizeZoneMeta, shouldHearZone, type ZoneMeta } from '@/services/hearing';
-import type { RemoteParticipant } from 'livekit-client';
+import { Track, type RemoteParticipant } from 'livekit-client';
 import type { BotControlAction, BotControlOpts, RealtimeConnection } from '@/services/types';
+import {
+  DEFAULT_SCREEN_SHARE_OPTIONS, loadScreenShareOptions, saveScreenShareOptions,
+  normalizeScreenShareOptions, screenStreamKey, parseStreamKey,
+  type ScreenShareOptions, type StreamViewQuality,
+} from '@/services/screen-share';
+import {
+  audibleRoomIds, defaultSoundCueToggles, isUserInRooms, playSoundCue, SOUND_CUE_KINDS,
+  type SoundCueKind, type SoundCueToggles,
+} from '@/services/sound-cues';
 
 let rt: RealtimeConnection | null = null;
 let lk: LiveKitSession | null = null;
 let lkPlanetId: string | null = null;
 let presenceTimer: number | null = null;
 let toastTimer: number | null = null;
+let roomJoinedAt = 0;
+const recentStreamNotifications = new Map<string, number>();
 
 export function getLiveKit(): LiveKitSession | null {
   return lk;
@@ -22,7 +33,7 @@ export function getLiveKit(): LiveKitSession | null {
 
 export type ModalName = 'auth' | 'serverHub' | 'room' | 'profile' | 'settings' | 'startDM' | 'members' | 'serverSettings';
 
-export type SettingsSection = 'account' | 'voice' | 'keybinds' | 'appearance' | 'music' | 'roles' | 'privacy' | 'superuser' | 'connection';
+export type SettingsSection = 'account' | 'voice' | 'sounds' | 'keybinds' | 'appearance' | 'music' | 'roles' | 'privacy' | 'superuser' | 'connection';
 
 export const ACCENT_THEME_KEY = 'nebula.accentTheme';
 
@@ -76,6 +87,19 @@ function loadUserAudioPrefs(): Record<string, UserAudioPref> {
   }
 }
 
+function loadSoundCueToggles(): SoundCueToggles {
+  const base = defaultSoundCueToggles();
+  try {
+    const raw = localStorage.getItem('nebula.soundCueToggles');
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<Record<SoundCueKind, unknown>>;
+    for (const k of SOUND_CUE_KINDS) {
+      if (typeof parsed[k] === 'boolean') base[k] = Boolean(parsed[k]);
+    }
+  } catch { /* defaults */ }
+  return base;
+}
+
 interface StoreState {
   mode: 'live' | 'demo';
   booting: boolean;
@@ -97,6 +121,8 @@ interface StoreState {
   messages: Record<string, Message[]>;
   botByRoom: Record<string, BotState>;
   members: ServerMember[];
+  emotesByServer: Record<string, ServerEmote[]>;
+  lightbox: { url: string; kind: 'image' | 'gif'; name?: string } | null;
 
   leftCollapsed: boolean;
   rightOpen: boolean;
@@ -119,6 +145,9 @@ interface StoreState {
   musicDucking: boolean;
   musicDuckLevel: number;
   musicThumbnails: boolean;
+  soundCuesEnabled: boolean;
+  soundCuesVolume: number;
+  soundCueToggles: SoundCueToggles;
   accentTheme: string;
   uiZoom: number;
   playerPos: { x: number; y: number } | null;
@@ -135,6 +164,14 @@ interface StoreState {
   deafened: boolean;
   cameraOn: boolean;
   screenSharing: boolean;
+  screenShareHasAudio: boolean;
+  screenShareOptions: ScreenShareOptions;
+  screenShareModalOpen: boolean;
+  streamVolume: number;
+  streamMuted: boolean;
+  streamQuality: StreamViewQuality;
+  focusedStreamKey: string | null;
+  miniStreamOpen: boolean;
   pushToTalk: boolean;
   hotkeys: HotkeyMap;
   holdingTalk: boolean;
@@ -150,7 +187,7 @@ interface StoreState {
   profileUser: User | null;
   serverHubTab: 'discover' | 'create' | 'join';
   serverHubInvite: string;
-  toast: { id: string; message: string; tone: 'info' | 'error' | 'success' } | null;
+  toast: { id: string; message: string; tone: 'info' | 'error' | 'success'; actionLabel?: string; actionUserId?: string; actionRoomId?: string } | null;
 
   boot: () => Promise<void>;
   connectToOrigin: (origin?: string) => Promise<void>;
@@ -171,6 +208,10 @@ interface StoreState {
   setMusicDucking: (v: boolean) => void;
   setMusicDuckLevel: (v: number) => void;
   setMusicThumbnails: (v: boolean) => void;
+  setSoundCuesEnabled: (v: boolean) => void;
+  setSoundCuesVolume: (v: number) => void;
+  setSoundCueToggle: (kind: SoundCueKind, v: boolean) => void;
+  previewSoundCue: (kind: SoundCueKind) => void;
   setAccentTheme: (color: string) => void;
   setUiZoom: (zoom: number) => void;
   setPlayerPos: (pos: { x: number; y: number } | null) => void;
@@ -209,12 +250,30 @@ interface StoreState {
   setDeafened: (d: boolean) => Promise<void>;
   toggleCamera: () => Promise<void>;
   toggleScreenShare: () => Promise<void>;
+  startScreenShare: (options?: Partial<ScreenShareOptions>, restart?: boolean) => Promise<boolean>;
+  stopScreenShare: () => Promise<void>;
+  setScreenShareModalOpen: (open: boolean) => void;
+  updateScreenShareOptions: (patch: Partial<ScreenShareOptions>) => void;
+  setStreamVolume: (v: number) => void;
+  setStreamMuted: (muted: boolean) => void;
+  setStreamQuality: (q: StreamViewQuality) => void;
+  focusStream: (key: string) => void;
+  watchStream: (userId: string, roomId?: string, serverId?: string) => Promise<void>;
+  closeStage: () => void;
+  minimizeStage: () => void;
+  expandStage: () => void;
   setPushToTalk: (v: boolean) => void;
   setHotkey: (action: keyof HotkeyMap, code: string) => boolean;
   resetHotkeys: () => void;
   setHoldingTalk: (v: boolean) => void;
 
-  sendMessage: (body: string, attachmentUrl?: string) => Promise<void>;
+  sendMessage: (body: string, attachment?: MessageAttachment) => Promise<void>;
+  uploadChatAttachment: (file: File) => Promise<MessageAttachment>;
+  loadServerEmotes: (serverId: string, force?: boolean) => Promise<void>;
+  createServerEmote: (serverId: string, name: string, file: File) => Promise<ServerEmote>;
+  deleteServerEmote: (serverId: string, emoteId: string) => Promise<void>;
+  openLightbox: (item: { url: string; kind: 'image' | 'gif'; name?: string }) => void;
+  closeLightbox: () => void;
   uploadAvatar: (file: File) => Promise<void>;
   saveProfile: (patch: Partial<User>) => Promise<void>;
 
@@ -272,6 +331,7 @@ function makeSelfParticipant(user: User, roomId: string, st: StoreState, speakin
     micMuted: st.muted || st.deafened,
     deafened: st.deafened,
     cameraOn: st.cameraOn,
+    screenSharing: st.screenSharing,
     speaking,
     edgeOverhearing: false,
     x: 0,
@@ -303,10 +363,36 @@ export const useStore = create<StoreState>((set, get) => {
     try { localStorage.setItem(key, val); } catch { /* ignore */ }
   }
 
-  function notify(message: string, tone: 'info' | 'error' | 'success' = 'info') {
+  function notify(message: string, tone: 'info' | 'error' | 'success' = 'info', action?: { label: string; userId: string; roomId?: string }) {
     if (toastTimer) clearTimeout(toastTimer);
-    set({ toast: { id: `${Date.now()}`, message, tone } });
-    toastTimer = window.setTimeout(() => set({ toast: null }), 5200);
+    set({ toast: { id: `${Date.now()}`, message, tone, ...(action ? { actionLabel: action.label, actionUserId: action.userId, actionRoomId: action.roomId } : {}) } });
+    toastTimer = window.setTimeout(() => set({ toast: null }), action ? 8000 : 5200);
+  }
+
+  function syncLiveStreamSettings() {
+    if (!lk) return;
+    const s = get();
+    const focus = parseStreamKey(s.focusedStreamKey);
+    const identity = focus?.identity || null;
+    lk.setFocusedStream(focus?.source === 'screen' ? identity : null);
+    lk.setStreamAudioSettings({ volume: s.streamVolume, muted: s.streamMuted });
+    lk.setStreamQuality(s.streamQuality);
+    const explicit = s.stageOpen
+      ? (identity ? [identity] : [])
+      : (s.miniStreamOpen && identity ? [identity] : []);
+    lk.setExplicitStreams(explicit);
+    lk.setVideoSubscriptions(s.stageOpen || s.videoStageWanted, s.miniStreamOpen ? identity : null);
+    lk.syncVolumes();
+  }
+
+  function zoneIdForParticipant(p: RemoteParticipant | undefined, fallback?: string): string | undefined {
+    if (p?.metadata) {
+      try {
+        const m = JSON.parse(p.metadata);
+        if (m?.zoneId || m?.roomId) return String(m.zoneId || m.roomId);
+      } catch { /* ignore */ }
+    }
+    return fallback;
   }
 
   function applyLiveAudioSettings() {
@@ -330,6 +416,16 @@ export const useStore = create<StoreState>((set, get) => {
     });
   }
 
+  function cue(kind: SoundCueKind, opts?: { minIntervalMs?: number }) {
+    const s = get();
+    if (!s.soundCuesEnabled || !s.soundCueToggles[kind]) return;
+    void playSoundCue(kind, {
+      volume: s.soundCuesVolume,
+      outputDeviceId: s.outputDeviceId || undefined,
+      minIntervalMs: opts?.minIntervalMs,
+    });
+  }
+
   function handleRealtime(event: string, payload: any) {
     if (!payload) return;
     const state = get();
@@ -338,22 +434,40 @@ export const useStore = create<StoreState>((set, get) => {
       const existing = state.messages[key] || [];
       if (existing.some((m) => m.id === payload.id)) return;
       set({ messages: { ...state.messages, [key]: [...existing, payload].slice(-250) } });
+      const authorId = payload.author?.id || payload.userId;
+      if (authorId !== state.user?.id && state.viewMode === 'map' && payload.roomId === state.activeRoomId) {
+        cue('text', { minIntervalMs: 900 });
+      }
     } else if (event === 'dm.message' && payload.dmId) {
       const key = `dm:${payload.dmId}`;
       const existing = state.messages[key] || [];
       if (!existing.some((m) => m.id === payload.id)) {
         set({ messages: { ...state.messages, [key]: [...existing, payload].slice(-250) } });
+        const authorId = payload.author?.id || payload.userId;
+        if (authorId !== state.user?.id) cue('text', { minIntervalMs: 900 });
       }
     } else if (event === 'presence.updated') {
-      const merged: Participant = { avatarUrl: '', accentColor: '#3A9A6C', micMuted: false, deafened: false, cameraOn: false, speaking: false, edgeOverhearing: false, x: 0, y: 0, username: '', displayName: payload.displayName || 'Member', userId: payload.userId, isGuest: Boolean(payload.isGuest), joinedAt: new Date().toISOString(), ...payload };
+      const merged: Participant = { avatarUrl: '', accentColor: '#3A9A6C', micMuted: false, deafened: false, cameraOn: false, screenSharing: false, speaking: false, edgeOverhearing: false, x: 0, y: 0, username: '', displayName: payload.displayName || 'Member', userId: payload.userId, isGuest: Boolean(payload.isGuest), joinedAt: new Date().toISOString(), ...payload };
       // Preserve avatar/accent from existing participant if server payload omitted them.
       const room = state.rooms.find((r) => r.id === payload.roomId);
       const prev = room?.participants.find((p) => p.userId === payload.userId);
       if (prev && !merged.avatarUrl) merged.avatarUrl = prev.avatarUrl;
       if (prev && payload.accentColor === undefined) merged.accentColor = prev.accentColor;
-      set({ rooms: upsertParticipantInRooms(state.rooms, merged) });
+      const nextRooms = upsertParticipantInRooms(state.rooms, merged);
+      set({ rooms: nextRooms });
       lk?.syncVolumes();
+      // Sound cue when someone enters or leaves a voice zone we can actually hear.
+      if (payload.userId !== state.user?.id && state.activeRoomId && Date.now() - roomJoinedAt > 2000) {
+        const wasAudible = isUserInRooms(state.rooms, audibleRoomIds(state.rooms, state.activeRoomId), payload.userId);
+        const isAudible = isUserInRooms(nextRooms, audibleRoomIds(nextRooms, state.activeRoomId), payload.userId);
+        if (!wasAudible && isAudible) cue('userJoin', { minIntervalMs: 200 });
+        else if (wasAudible && !isAudible) cue('userLeave', { minIntervalMs: 200 });
+      }
     } else if (event === 'presence.left') {
+      if (payload.userId !== state.user?.id && state.activeRoomId && Date.now() - roomJoinedAt > 2000) {
+        const wasAudible = isUserInRooms(state.rooms, audibleRoomIds(state.rooms, state.activeRoomId), payload.userId);
+        if (wasAudible) cue('userLeave', { minIntervalMs: 200 });
+      }
       set({ rooms: removeParticipantFromRooms(state.rooms, payload.roomId, payload.userId) });
       lk?.syncVolumes();
     } else if (event === 'bot.updated' && payload.roomId) {
@@ -398,6 +512,7 @@ export const useStore = create<StoreState>((set, get) => {
       micMuted: s.muted || s.deafened || (s.pushToTalk && !s.holdingTalk),
       deafened: s.deafened,
       cameraOn: s.cameraOn,
+      screenSharing: s.screenSharing,
       speaking: override?.speaking ?? speaking,
       edgeOverhearing: false,
       x: 0,
@@ -449,6 +564,7 @@ export const useStore = create<StoreState>((set, get) => {
     if (getClient().kind === 'live') {
       getClient().listMembers(serverId).then((members) => set({ members })).catch(() => set({ members: [] }));
     }
+    void get().loadServerEmotes(serverId).catch(() => {});
   }
 
   async function enterInitialRoom() {
@@ -478,6 +594,8 @@ export const useStore = create<StoreState>((set, get) => {
     dms: [],
     messages: {},
     botByRoom: {},
+    emotesByServer: {},
+    lightbox: null,
     members: [],
     leftCollapsed: localStorage.getItem('nebula.leftCollapsed') === '1',
     rightOpen: true,
@@ -500,6 +618,9 @@ export const useStore = create<StoreState>((set, get) => {
     musicDucking: localStorage.getItem('nebula.musicDucking') !== '0',
     musicDuckLevel: Number(localStorage.getItem('nebula.musicDuckLevel') || '0.28'),
     musicThumbnails: localStorage.getItem('nebula.musicThumbnails') !== '0',
+    soundCuesEnabled: localStorage.getItem('nebula.soundCuesEnabled') !== '0',
+    soundCuesVolume: Number(localStorage.getItem('nebula.soundCuesVolume') || '0.5'),
+    soundCueToggles: loadSoundCueToggles(),
     accentTheme: localStorage.getItem(ACCENT_THEME_KEY) || '#3A9A6C',
     uiZoom: Number(localStorage.getItem('nebula.uiZoom') || '100'),
     playerPos: loadPlayerPos(),
@@ -515,6 +636,14 @@ export const useStore = create<StoreState>((set, get) => {
     deafened: false,
     cameraOn: false,
     screenSharing: false,
+    screenShareHasAudio: false,
+    screenShareOptions: loadScreenShareOptions(),
+    screenShareModalOpen: false,
+    streamVolume: Number(localStorage.getItem('nebula.streamVolume') || '1'),
+    streamMuted: localStorage.getItem('nebula.streamMuted') === '1',
+    streamQuality: (['auto', 'high', 'medium', 'low'].includes(localStorage.getItem('nebula.streamQuality') || '') ? localStorage.getItem('nebula.streamQuality') : 'auto') as StreamViewQuality,
+    focusedStreamKey: null,
+    miniStreamOpen: false,
     pushToTalk: localStorage.getItem('nebula.pushToTalk') === '1',
     hotkeys: loadHotkeys(),
     holdingTalk: false,
@@ -620,7 +749,7 @@ export const useStore = create<StoreState>((set, get) => {
         set({
           mode: 'live', booting: false, connectionStatus: 'online', connectionError: null,
           apiOrigin: http.getOrigin(), user: auth.user, session: auth.session,
-          activeRoomId: null, messages: {}, botByRoom: {}, viewMode: 'map', activeDMId: null,
+          activeRoomId: null, messages: {}, botByRoom: {}, emotesByServer: {}, lightbox: null, viewMode: 'map', activeDMId: null,
           servers: [],
         });
         loadSocialForUser(auth.user);
@@ -685,6 +814,21 @@ export const useStore = create<StoreState>((set, get) => {
     setMusicDucking: (v) => { persistPref('nebula.musicDucking', v ? '1' : '0'); set({ musicDucking: v }); },
     setMusicDuckLevel: (v) => { persistPref('nebula.musicDuckLevel', String(v)); set({ musicDuckLevel: v }); },
     setMusicThumbnails: (v) => { persistPref('nebula.musicThumbnails', v ? '1' : '0'); set({ musicThumbnails: v }); },
+    setSoundCuesEnabled: (v) => { persistPref('nebula.soundCuesEnabled', v ? '1' : '0'); set({ soundCuesEnabled: v }); },
+    setSoundCuesVolume: (v) => {
+      const clamped = Math.max(0, Math.min(1, v));
+      persistPref('nebula.soundCuesVolume', String(clamped));
+      set({ soundCuesVolume: clamped });
+    },
+    setSoundCueToggle: (kind, v) => {
+      const next = { ...get().soundCueToggles, [kind]: v };
+      persistPref('nebula.soundCueToggles', JSON.stringify(next));
+      set({ soundCueToggles: next });
+    },
+    previewSoundCue: (kind) => {
+      const s = get();
+      void playSoundCue(kind, { volume: s.soundCuesVolume, outputDeviceId: s.outputDeviceId || undefined, force: true });
+    },
     setAccentTheme: (color) => { persistPref(ACCENT_THEME_KEY, color); applyAccentTheme(color); set({ accentTheme: color }); },
     setUiZoom: (zoom) => { persistPref('nebula.uiZoom', String(zoom)); applyUiZoom(zoom); set({ uiZoom: zoom }); },
     setPlayerPos: (pos) => {
@@ -751,7 +895,7 @@ export const useStore = create<StoreState>((set, get) => {
       if (getClient().kind === 'live') getLiveClient().clearTokens();
       rt?.close(); rt = null;
       set({
-        user: null, session: null, friends: [], dms: [], messages: {}, botByRoom: {},
+        user: null, session: null, friends: [], dms: [], messages: {}, botByRoom: {}, emotesByServer: {}, lightbox: null,
         activeRoomId: null, activeServerId: null, rooms: [], servers: [], liveKitConnected: false,
         openModal: { ...get().openModal, settings: false, profile: false },
       });
@@ -842,7 +986,10 @@ export const useStore = create<StoreState>((set, get) => {
     },
     setRightTab: (tab) => { persistPref('nebula.rightTab', tab); set({ rightTab: tab, rightOpen: true }); },
     setHoveredRoom: (id) => set({ hoveredRoomId: id }),
-    setStageOpen: (v) => set({ stageOpen: v }),
+    setStageOpen: (v) => {
+      set({ stageOpen: v, videoStageWanted: v, ...(v ? { miniStreamOpen: false } : {}) });
+      syncLiveStreamSettings();
+    },
 
     refreshRooms: async () => {
       const sid = get().activeServerId;
@@ -966,6 +1113,8 @@ export const useStore = create<StoreState>((set, get) => {
       const parentPlanetId = room.parentId || room.id;
       const prevZoneId = s.activeRoomId;
       const prevPlanetId = prevZoneId ? planetIdForZone(s.rooms, prevZoneId) : null;
+      roomJoinedAt = Date.now();
+      if (!opts?.initial && prevZoneId !== roomId) cue('selfJoin');
 
       // Reuse the SAME LiveKit session when moving between a planet's surface and its moons.
       const canReuseLiveKit = lk && lkPlanetId === parentPlanetId && lk.state !== 'disconnected';
@@ -986,6 +1135,7 @@ export const useStore = create<StoreState>((set, get) => {
         activeDMId: null,
         liveKitConnected: Boolean(lk),
         mediaError: null,
+        ...(!canReuseLiveKit ? { screenSharing: false, screenShareHasAudio: false, miniStreamOpen: false } : {}),
         openModal: { ...s.openModal, room: false },
       });
 
@@ -1013,8 +1163,9 @@ export const useStore = create<StoreState>((set, get) => {
         try {
           if (canReuseLiveKit && lk) {
             lk.setAudioFilter(makeFilter(parentPlanetId));
+            lk.setStreamFilter(makeFilter(parentPlanetId));
             await lk.updateZone(myZoneMeta);
-            lk.syncVolumes();
+            syncLiveStreamSettings();
             set({ liveKitConnected: true });
             pushPresence({ speaking: false });
             return;
@@ -1029,7 +1180,26 @@ export const useStore = create<StoreState>((set, get) => {
               set((state) => ({ rooms: [...state.rooms] }));
             },
             onLocalSpeaking: (speaking) => { set({ speakingSelf: speaking }); pushPresence({ speaking }); },
-            onDisconnected: () => { set({ liveKitConnected: false }); lkPlanetId = null; },
+            onScreenShareChanged: (sharing, hasAudio) => {
+              if (get().screenSharing !== sharing || get().screenShareHasAudio !== hasAudio) {
+                set({ screenSharing: sharing, screenShareHasAudio: hasAudio, ...(!sharing ? { screenShareModalOpen: false } : {}) });
+                pushPresence();
+              }
+            },
+            onRemoteScreenSharePublished: (identity, displayName) => {
+              if (identity === get().user?.id) return;
+              // Avoid a burst of notifications for streams that were already live when joining.
+              if (Date.now() - roomJoinedAt < 3000) return;
+              const last = recentStreamNotifications.get(identity) || 0;
+              if (Date.now() - last < 30_000) return;
+              recentStreamNotifications.set(identity, Date.now());
+              const rp = lk?.room.remoteParticipants.get(identity);
+              const rid = zoneIdForParticipant(rp, get().activeRoomId || undefined);
+              const knownName = get().rooms.reduce<string | undefined>((found, r) => found || r.participants.find((pt) => pt.userId === identity)?.displayName, undefined);
+              const cleanName = knownName || (displayName && !/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(displayName) ? displayName : 'Someone');
+              notify(`${cleanName} started sharing their screen`, 'info', { label: 'Watch stream', userId: identity, roomId: rid });
+            },
+            onDisconnected: () => { set({ liveKitConnected: false, screenSharing: false, screenShareHasAudio: false }); lkPlanetId = null; },
             onError: (msg) => { set({ mediaError: msg }); notify(msg, 'error'); },
           });
           session.setAudioMetaResolver((identity) => {
@@ -1046,6 +1216,7 @@ export const useStore = create<StoreState>((set, get) => {
             return { muted: st2.deafened || Boolean(up?.muted), deafened: st2.deafened, volume: st2.volume * (up ? up.volume : 1) };
           });
           session.setAudioFilter(makeFilter(parentPlanetId));
+          session.setStreamFilter(makeFilter(parentPlanetId));
           lk = session;
           lkPlanetId = parentPlanetId;
           await session.applyAudioSettings({
@@ -1055,8 +1226,9 @@ export const useStore = create<StoreState>((set, get) => {
           });
           await session.connect(tok.url, tok.token, !get().muted && !get().pushToTalk, myZoneMeta);
           if (get().activeRoomId) {
-            set({ liveKitConnected: true });
+            set({ liveKitConnected: true, screenSharing: false, screenShareHasAudio: false });
             if (get().cameraOn) void session.setCamera(true);
+            syncLiveStreamSettings();
             pushPresence({ speaking: false });
           }
         } catch (e) {
@@ -1078,16 +1250,24 @@ export const useStore = create<StoreState>((set, get) => {
         rt?.leaveRoom(rid);
         set({ rooms: removeParticipantFromRooms(get().rooms, rid, get().user?.id || '') });
       }
-      set({ activeRoomId: null, liveKitConnected: false, cameraOn: false, screenSharing: false, speakingSelf: false });
+      set({
+        activeRoomId: null, liveKitConnected: false, cameraOn: false, screenSharing: false,
+        screenShareHasAudio: false, screenShareModalOpen: false, speakingSelf: false,
+        stageOpen: false, miniStreamOpen: false, videoStageWanted: false, focusedStreamKey: null,
+      });
+      if (rid) cue('selfLeave');
     },
 
     setVideoStageWanted: (want) => {
-      set({ videoStageWanted: want, stageOpen: want || get().stageOpen });
-      lk?.setVideoSubscriptions(want);
+      set({ videoStageWanted: want, stageOpen: want, ...(want ? { miniStreamOpen: false } : {}) });
+      syncLiveStreamSettings();
     },
 
     setMuted: async (m) => {
-      set({ muted: Boolean(m || get().deafened) });
+      const prevMuted = get().muted;
+      const nextMuted = Boolean(m || get().deafened);
+      set({ muted: nextMuted });
+      if (prevMuted !== nextMuted) cue(nextMuted ? 'mute' : 'unmute');
       if (lk && getClient().kind === 'live') {
         const st = get();
         await lk.setMic(!st.muted && !st.deafened && (!st.pushToTalk || st.holdingTalk));
@@ -1096,7 +1276,9 @@ export const useStore = create<StoreState>((set, get) => {
     },
 
     setDeafened: async (d) => {
+      const prevDeaf = get().deafened;
       set({ deafened: d, muted: d ? true : get().muted });
+      if (prevDeaf !== d) cue(d ? 'deafen' : 'undeafen');
       if (lk && getClient().kind === 'live') {
         const st = get();
         await lk.setMic(!st.deafened && !st.muted && (!st.pushToTalk || st.holdingTalk));
@@ -1114,19 +1296,160 @@ export const useStore = create<StoreState>((set, get) => {
         const ok = await lk?.setCamera(next);
         if (!ok) return;
       }
-      set({ cameraOn: next, stageOpen: true });
+      set({ cameraOn: next, stageOpen: true, miniStreamOpen: false, videoStageWanted: true });
+      syncLiveStreamSettings();
       pushPresence();
     },
 
     toggleScreenShare: async () => {
-      const next = !get().screenSharing;
-      if (lk && getClient().kind === 'live') {
-        const ok = await lk.setScreenShare(next);
-        if (!ok) return;
+      if (get().screenSharing) {
+        await get().stopScreenShare();
       } else {
-        notify(next ? 'Screen share preview enabled in demo space.' : 'Screen share stopped.', 'info');
+        await get().startScreenShare();
       }
-      set({ screenSharing: next, stageOpen: true });
+    },
+
+    startScreenShare: async (patch, restart = false) => {
+      const options = normalizeScreenShareOptions({ ...get().screenShareOptions, ...patch });
+      saveScreenShareOptions(options);
+      set({ screenShareOptions: options });
+
+      if (getClient().kind !== 'live') {
+        set({ screenSharing: true, screenShareHasAudio: options.audio, screenShareModalOpen: false, stageOpen: true, videoStageWanted: true });
+        notify('Demo mode: your stream status is visible in this preview.', 'info');
+        return true;
+      }
+
+      if (!get().activeRoomId && !(get().viewMode === 'dm' && get().liveKitConnected)) {
+        notify('Join a voice planet or moon before sharing your screen.', 'info');
+        return false;
+      }
+
+      if (!lk || !get().liveKitConnected) {
+        if (get().activeRoomId) await get().joinRoom(get().activeRoomId!);
+      }
+      if (!lk || !get().liveKitConnected) {
+        notify('Voice is still connecting. Try sharing again in a moment.', 'info');
+        return false;
+      }
+
+      const ok = await lk.setScreenShare(true, options, restart);
+      const state = lk.getLocalScreenShareState();
+      if (!ok) {
+        set({ screenSharing: state.sharing, screenShareHasAudio: state.hasAudio });
+        pushPresence();
+        return false;
+      }
+
+      const localId = lk.localParticipant?.identity || get().user?.id || 'local';
+      set({
+        screenSharing: true,
+        screenShareHasAudio: state.hasAudio,
+        screenShareModalOpen: false,
+        stageOpen: true,
+        miniStreamOpen: false,
+        videoStageWanted: true,
+        focusedStreamKey: screenStreamKey(localId),
+      });
+      syncLiveStreamSettings();
+      pushPresence();
+      if (options.audio && !state.hasAudio) {
+        notify('Your screen is live, but without audio. Share a browser tab or your entire screen for sound.', 'info');
+      } else {
+        notify('You are live. Others can click Watch in the sidebar or Live banner.', 'success');
+      }
+      return true;
+    },
+
+    stopScreenShare: async () => {
+      if (lk) await lk.setScreenShare(false);
+      set({ screenSharing: false, screenShareHasAudio: false });
+      pushPresence();
+    },
+
+    setScreenShareModalOpen: (open) => set({ screenShareModalOpen: open }),
+
+    updateScreenShareOptions: (patch) => {
+      const next = normalizeScreenShareOptions({ ...get().screenShareOptions, ...patch });
+      saveScreenShareOptions(next);
+      set({ screenShareOptions: next });
+      if (get().screenSharing && lk) void lk.updateScreenShareSettings(next);
+    },
+
+    setStreamVolume: (v) => {
+      const volume = Math.max(0, Math.min(2, Number.isFinite(v) ? v : 1));
+      persistPref('nebula.streamVolume', String(volume));
+      set({ streamVolume: volume, ... (volume > 0 && get().streamMuted ? { streamMuted: false } : {}) });
+      lk?.setStreamAudioSettings({ volume, muted: get().streamMuted });
+    },
+
+    setStreamMuted: (muted) => {
+      set({ streamMuted: Boolean(muted) });
+      lk?.setStreamAudioSettings({ muted: Boolean(muted) });
+    },
+
+    setStreamQuality: (q) => {
+      persistPref('nebula.streamQuality', q);
+      set({ streamQuality: q });
+      lk?.setStreamQuality(q);
+    },
+
+    focusStream: (key) => {
+      set({ focusedStreamKey: key });
+      syncLiveStreamSettings();
+    },
+
+    watchStream: async (userId, roomId, serverId) => {
+      const inferredServerId = roomId ? get().rooms.find((r) => r.id === roomId)?.serverId : undefined;
+      const targetServerId = serverId || inferredServerId;
+      if (targetServerId && targetServerId !== get().activeServerId) {
+        await get().selectServer(targetServerId);
+      }
+
+      const targetRoom = roomId ? get().rooms.find((r) => r.id === roomId) : undefined;
+      const targetZoneId = targetRoom?.id || (roomId && get().rooms.some((r) => r.id === roomId) ? roomId : undefined);
+      set({
+        focusedStreamKey: screenStreamKey(userId),
+        stageOpen: true,
+        miniStreamOpen: false,
+        videoStageWanted: true,
+        ...(targetZoneId ? { viewMode: 'map' as const } : {}),
+      });
+
+      if (targetZoneId && targetZoneId !== get().activeRoomId) {
+        await get().joinRoom(targetZoneId);
+      } else if (!get().liveKitConnected && get().activeRoomId) {
+        await get().joinRoom(get().activeRoomId!);
+      }
+      syncLiveStreamSettings();
+    },
+
+    closeStage: () => {
+      set({ stageOpen: false, miniStreamOpen: false, videoStageWanted: false });
+      syncLiveStreamSettings();
+    },
+
+    minimizeStage: () => {
+      const s = get();
+      let key = s.focusedStreamKey;
+      if (!parseStreamKey(key)) {
+        const firstSharer = lk?.participants.find((p) => {
+          const pub = p.getTrackPublication(Track.Source.ScreenShare);
+          return Boolean(pub?.track && !pub.isMuted);
+        });
+        if (firstSharer) key = screenStreamKey(firstSharer.identity);
+      }
+      if (!key) {
+        get().closeStage();
+        return;
+      }
+      set({ focusedStreamKey: key, stageOpen: false, miniStreamOpen: true, videoStageWanted: false });
+      syncLiveStreamSettings();
+    },
+
+    expandStage: () => {
+      set({ stageOpen: true, miniStreamOpen: false, videoStageWanted: true });
+      syncLiveStreamSettings();
     },
 
     setPushToTalk: (v) => {
@@ -1161,20 +1484,48 @@ export const useStore = create<StoreState>((set, get) => {
       pushPresence({ speaking: v, micMuted: !v });
     },
 
-    sendMessage: async (body, attachmentUrl) => {
+    sendMessage: async (body, attachment) => {
       const trimmed = body.trim();
-      if (!trimmed && !attachmentUrl) return;
+      if (!trimmed && !attachment) return;
       const s = get();
       if (s.viewMode === 'dm' && s.activeDMId) {
-        const m = await getClient().sendDMMessage(s.activeDMId, trimmed);
+        const m = await getClient().sendDMMessage(s.activeDMId, trimmed, attachment);
         const key = `dm:${s.activeDMId}`;
         set({ messages: { ...s.messages, [key]: [...(s.messages[key] || []).filter((x) => x.id !== m.id), m] } });
       } else if (s.activeRoomId) {
-        const m = await getClient().sendMessage(s.activeRoomId, trimmed, attachmentUrl);
+        const m = await getClient().sendMessage(s.activeRoomId, trimmed, attachment);
         const key = `room:${s.activeRoomId}`;
         set({ messages: { ...get().messages, [key]: [...(get().messages[key] || []).filter((x) => x.id !== m.id), m] } });
       }
     },
+
+    uploadChatAttachment: (file) => getClient().uploadChatAttachment(file),
+
+    loadServerEmotes: async (serverId, force = false) => {
+      if (!serverId) return;
+      if (!force && get().emotesByServer[serverId]) return;
+      try {
+        const items = await getClient().listEmotes(serverId);
+        set({ emotesByServer: { ...get().emotesByServer, [serverId]: items } });
+      } catch { /* picker simply shows no emotes for inaccessible servers */ }
+    },
+
+    createServerEmote: async (serverId, name, file) => {
+      const emote = await getClient().createEmote(serverId, name, file);
+      const cur = get().emotesByServer[serverId] || [];
+      const next = [...cur.filter((e) => e.id !== emote.id), emote].sort((a, b) => a.name.localeCompare(b.name));
+      set({ emotesByServer: { ...get().emotesByServer, [serverId]: next } });
+      return emote;
+    },
+
+    deleteServerEmote: async (serverId, emoteId) => {
+      await getClient().deleteEmote(serverId, emoteId);
+      const cur = get().emotesByServer[serverId] || [];
+      set({ emotesByServer: { ...get().emotesByServer, [serverId]: cur.filter((e) => e.id !== emoteId) } });
+    },
+
+    openLightbox: (item) => set({ lightbox: item }),
+    closeLightbox: () => set({ lightbox: null }),
 
     uploadAvatar: async (file) => {
       const url = await getClient().uploadAvatar(file);
@@ -1254,10 +1605,32 @@ export const useStore = create<StoreState>((set, get) => {
       try {
         const tok = await getClient().getDMCallToken(dmId);
         await get().leaveRoom();
+        roomJoinedAt = Date.now();
         const { LiveKitSession: LiveKitSessionCtor } = await import('@/services/livekit-session');
         const session = new LiveKitSessionCtor({
           onParticipantsChanged: () => set((s) => ({ rooms: [...s.rooms] })),
-          onDisconnected: () => set({ liveKitConnected: false, cameraOn: false }),
+          onRemoteJoined: (identity) => {
+            if (identity.startsWith('nebula-bot') || Date.now() - roomJoinedAt < 2500) return;
+            cue('userJoin', { minIntervalMs: 200 });
+          },
+          onRemoteLeft: (identity) => {
+            if (identity.startsWith('nebula-bot') || Date.now() - roomJoinedAt < 2500) return;
+            cue('userLeave', { minIntervalMs: 200 });
+          },
+          onScreenShareChanged: (sharing, hasAudio) => {
+            if (get().screenSharing !== sharing || get().screenShareHasAudio !== hasAudio) {
+              set({ screenSharing: sharing, screenShareHasAudio: hasAudio });
+            }
+          },
+          onRemoteScreenSharePublished: (identity, displayName) => {
+            if (identity === get().user?.id || Date.now() - roomJoinedAt < 3000) return;
+            const last = recentStreamNotifications.get(identity) || 0;
+            if (Date.now() - last < 30_000) return;
+            recentStreamNotifications.set(identity, Date.now());
+            const cleanName = displayName && !/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(displayName) ? displayName : 'Someone';
+            notify(`${cleanName} started sharing their screen`, 'info', { label: 'Watch stream', userId: identity });
+          },
+          onDisconnected: () => set({ liveKitConnected: false, cameraOn: false, screenSharing: false, screenShareHasAudio: false, stageOpen: false, miniStreamOpen: false }),
           onError: (msg) => notify(msg, 'error'),
         });
         lk = session;
@@ -1272,7 +1645,9 @@ export const useStore = create<StoreState>((set, get) => {
         });
         await session.connect(tok.url, tok.token, !get().muted);
         if (video) await session.setCamera(true);
-        set({ liveKitConnected: true, cameraOn: video, stageOpen: true, viewMode: 'dm', activeDMId: dmId });
+        set({ liveKitConnected: true, cameraOn: video, stageOpen: true, miniStreamOpen: false, videoStageWanted: true, viewMode: 'dm', activeDMId: dmId });
+        syncLiveStreamSettings();
+        cue('selfJoin');
         notify(video ? 'Video call connected' : 'Private voice call connected', 'success');
       } catch (e) {
         notify(e instanceof Error ? e.message : 'Call failed to connect.', 'error');
@@ -1281,8 +1656,10 @@ export const useStore = create<StoreState>((set, get) => {
 
     closeCallStage: async () => {
       if (get().viewMode === 'dm') {
+        const hadCall = Boolean(lk) || get().liveKitConnected;
         if (lk) { await lk.disconnect().catch(() => {}); lk = null; }
-        set({ liveKitConnected: false, cameraOn: false });
+        set({ liveKitConnected: false, cameraOn: false, screenSharing: false, screenShareHasAudio: false, stageOpen: false, miniStreamOpen: false, videoStageWanted: false });
+        if (hadCall) cue('selfLeave');
       }
     },
 
@@ -1368,7 +1745,7 @@ export const useStore = create<StoreState>((set, get) => {
       rt = mock.connectRealtime('', { onEvent: (e, p) => handleRealtime(e, p) });
       const me = await mock.getMe();
       const servers = await mock.listServers();
-      set({ mode: 'demo', connectionStatus: 'demo', connectionError: null, pingMs: null, user: me.user, session: me.session, servers, openModal: { ...get().openModal, auth: false } });
+      set({ mode: 'demo', connectionStatus: 'demo', connectionError: null, pingMs: null, user: me.user, session: me.session, servers, screenSharing: false, screenShareHasAudio: false, liveKitConnected: false, openModal: { ...get().openModal, auth: false } });
       await loadServerData(servers[0].id);
       await enterInitialRoom();
     },

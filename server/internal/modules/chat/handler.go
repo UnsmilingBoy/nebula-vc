@@ -56,13 +56,14 @@ func (h *Handler) PostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var req struct {
-		Body          string `json:"body"`
-		AttachmentURL string `json:"attachmentUrl"`
+		Body          string      `json:"body"`
+		AttachmentURL string      `json:"attachmentUrl"`
+		Attachment    *Attachment `json:"attachment"`
 	}
 	if !middleware.DecodeJSON(w, r, &req, 32<<10) {
 		return
 	}
-	msg, err := h.svc.CreateRoom(r.Context(), p.UserID, roomID, req.Body, req.AttachmentURL)
+	msg, err := h.svc.CreateRoom(r.Context(), p.UserID, roomID, req.Body, req.Attachment, req.AttachmentURL)
 	if err != nil {
 		apperror.WriteError(w, r, err)
 		return

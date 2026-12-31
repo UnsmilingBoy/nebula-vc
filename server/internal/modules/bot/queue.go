@@ -22,6 +22,16 @@ type advanceOptions struct {
 
 func playedKey(roomID string) string { return "nebula:bot:played:" + roomID }
 
+// pauseMarkerKey records that a room was auto-paused because its current track
+// failed to convert, so a later successful conversion can resume it.
+func pauseMarkerKey(roomID string) string { return "nebula:bot:paused:" + roomID }
+
+func (s *Service) clearPauseMarker(ctx context.Context, roomID string) {
+	if s.rdb != nil {
+		_ = s.rdb.Del(ctx, pauseMarkerKey(roomID)).Err()
+	}
+}
+
 func (s *Service) getPlayedSet(ctx context.Context, roomID string) map[string]bool {
 	out := map[string]bool{}
 	if s.rdb == nil {
@@ -65,6 +75,8 @@ func (s *Service) Control(ctx context.Context, roomID, userID, action, itemID st
 	if len(opts) > 0 {
 		ctrl = opts[0]
 	}
+	// Any explicit user action supersedes an automatic failure-pause marker.
+	s.clearPauseMarker(ctx, roomID)
 	if positionMs < 0 {
 		positionMs = 0
 	}
@@ -196,6 +208,7 @@ func (s *Service) advance(ctx context.Context, roomID string) (State, error) {
 }
 
 func (s *Service) advanceMode(ctx context.Context, roomID string, opts advanceOptions) (State, error) {
+	s.clearPauseMarker(ctx, roomID)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return State{}, err

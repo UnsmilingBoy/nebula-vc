@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,7 +21,9 @@ import (
 	"nebula/server/internal/modules/bot"
 	"nebula/server/internal/modules/chat"
 	"nebula/server/internal/modules/dm"
+	"nebula/server/internal/modules/emotes"
 	"nebula/server/internal/modules/friends"
+	"nebula/server/internal/modules/gifs"
 	"nebula/server/internal/modules/media"
 	"nebula/server/internal/modules/rooms"
 	"nebula/server/internal/modules/servers"
@@ -111,11 +114,13 @@ func buildRouter(d routerDeps) http.Handler {
 	chatH := chat.NewHandler(chatSvc, roomsSvc, rdb)
 	dmH := dm.NewHandler(dmSvc, chatSvc, pool)
 	botH := bot.NewHandler(botSvc, roomsSvc)
-	mediaH, err := media.NewHandler(cfg.UploadDir)
+	mediaH, err := media.NewHandler(cfg.UploadDir, pool)
 	if err != nil {
 		logger.Error("create upload dir failed", "error", err)
 		os.Exit(1)
 	}
+	emotesH := emotes.NewHandler(pool, roomsSvc, serversSvc, cfg.UploadDir)
+	gifsH := gifs.NewHandler(gifs.NewService(cfg.GiphyAPIKey, rdb))
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -149,6 +154,9 @@ func buildRouter(d routerDeps) http.Handler {
 	})
 
 	r.Handle("/ws", hub)
+	// Chat attachments are streamed from the attachments table (hardened headers); everything else
+	// under /uploads is static avatar/emote imagery.
+	r.Get("/uploads/chat/{id}", mediaH.ServeChatAttachment)
 	r.Mount("/uploads", cacheStatic(cfg.UploadDir))
 
 	r.Route("/api/v1", func(r chi.Router) {
@@ -207,6 +215,13 @@ func buildRouter(d routerDeps) http.Handler {
 			r.Get("/rooms/{id}/messages", chatH.ListRoomMessages)
 			r.Post("/rooms/{id}/messages", chatH.PostRoomMessage)
 
+			r.Get("/servers/{id}/emotes", emotesH.List)
+			r.With(middleware.RequireRegistered).Post("/servers/{id}/emotes", emotesH.Create)
+			r.With(middleware.RequireRegistered).Delete("/servers/{id}/emotes/{emoteId}", emotesH.Delete)
+
+			r.Get("/gifs/trending", gifsH.Trending)
+			r.Get("/gifs/search", gifsH.Search)
+
 			r.Get("/rooms/{id}/bot", botH.State)
 			r.Post("/rooms/{id}/bot/items", botH.Add)
 			r.Post("/rooms/{id}/bot/control", botH.Control)
@@ -215,6 +230,7 @@ func buildRouter(d routerDeps) http.Handler {
 			r.Get("/youtube/search", botH.YouTubeSearch)
 
 			r.With(middleware.RequireRegistered).Post("/uploads/avatar", mediaH.UploadAvatar)
+			r.Post("/uploads/chat", mediaH.UploadChat)
 
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.RequireRegistered)
@@ -234,12 +250,53 @@ func buildRouter(d routerDeps) http.Handler {
 }
 
 func cacheStatic(dir string) http.Handler {
+	inlineExts := map[string]string{
+		".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+	}
 	return http.StripPrefix("/uploads/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "..") {
+		if strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, "\\") {
+			http.NotFound(w, r)
+			return
+		}
+		rel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+r.URL.Path)), "/")
+		if rel == "" || rel == "." {
+			http.NotFound(w, r)
+			return
+		}
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		rootAbs, err := filepath.Abs(dir)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		fullAbs, err := filepath.Abs(full)
+		if err != nil || !strings.HasPrefix(fullAbs, rootAbs+string(filepath.Separator)) {
+			http.NotFound(w, r)
+			return
+		}
+		f, err := os.Open(fullAbs)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		stat, err := f.Stat()
+		if err != nil || stat.IsDir() {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
-		http.ServeFile(w, r, dir+"/"+strings.TrimPrefix(r.URL.Path, "/"))
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		ext := strings.ToLower(filepath.Ext(fullAbs))
+		if ct, ok := inlineExts[ext]; ok && r.URL.Query().Get("download") != "1" {
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Content-Disposition", "inline")
+		} else {
+			// Never let a non-image upload execute inline on our origin.
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", "attachment")
+		}
+		http.ServeContent(w, r, filepath.Base(fullAbs), stat.ModTime(), f)
 	}))
 }

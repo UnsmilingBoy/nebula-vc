@@ -22,6 +22,7 @@ type Participant struct {
 	MicMuted        bool    `json:"micMuted"`
 	Deafened        bool    `json:"deafened"`
 	CameraOn        bool    `json:"cameraOn"`
+	ScreenSharing   bool    `json:"screenSharing"`
 	Speaking        bool    `json:"speaking"`
 	EdgeOverhearing bool    `json:"edgeOverhearing"`
 	X               float64 `json:"x"`

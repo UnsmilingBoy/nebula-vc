@@ -106,11 +106,18 @@ services:
       LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}
       LIVEKIT_INTERNAL_URL: ws://livekit:7880
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      GIPHY_API_KEY: ${GIPHY_API_KEY:-}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:1420,http://wails.localhost,http://localhost:34115,wails://wails,app://wails}
       UPLOAD_DIR: /data/uploads
       MP3_CACHE_DIR: /data/mp3
       MP3_BITRATE: ${MP3_BITRATE:-128K}
+      MP3_CACHE_MAX_MB: ${MP3_CACHE_MAX_MB:-350}
+      MP3_CONCURRENCY: ${MP3_CONCURRENCY:-1}
+      YT_DLP_PATH: /usr/local/bin/yt-dlp
+      QJS_PATH: /usr/local/bin/qjs
       FFMPEG_PATH: ${FFMPEG_PATH:-ffmpeg}
+      YT_DLP_EXTRA_ARGS: ${YT_DLP_EXTRA_ARGS:-}
+      PIPED_API_URLS: ${PIPED_API_URLS:-}
       SUPERUSER_USERNAMES: ${SUPERUSER_USERNAMES:-}
       SEED_DEFAULT_SERVER: ${SEED_DEFAULT_SERVER:-true}
       SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-}

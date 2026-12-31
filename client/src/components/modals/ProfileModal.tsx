@@ -4,10 +4,20 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Avatar } from '@/components/ui/avatar';
+import { Tip } from '@/components/ui/tooltip';
 import { useStore } from '@/store/useStore';
 import { cn } from '@/lib/utils';
 
-const COLORS = ['#3A9A6C', '#3F8E8C', '#5589C7', '#8A7BC8', '#C77D96', '#C49A52', '#6AA67A', '#9AA3A8'];
+const COLORS: Array<{ hex: string; name: string }> = [
+  { hex: '#3A9A6C', name: 'Green' },
+  { hex: '#3F8E8C', name: 'Teal' },
+  { hex: '#5589C7', name: 'Blue' },
+  { hex: '#8A7BC8', name: 'Violet' },
+  { hex: '#C77D96', name: 'Rose' },
+  { hex: '#C49A52', name: 'Amber' },
+  { hex: '#6AA67A', name: 'Sage' },
+  { hex: '#9AA3A8', name: 'Silver' },
+];
 
 export function ProfileFields({ own }: { own: boolean }) {
   const user = useStore((s) => s.user);
@@ -18,7 +28,7 @@ export function ProfileFields({ own }: { own: boolean }) {
   const [bio, setBio] = useState(target?.bio || '');
   const [pronouns, setPronouns] = useState(target?.pronouns || '');
   const [customStatus, setCustomStatus] = useState(target?.customStatus || '');
-  const [accentColor, setAccentColor] = useState(target?.accentColor || COLORS[0]);
+  const [accentColor, setAccentColor] = useState(target?.accentColor || COLORS[0].hex);
   const [bannerUrl, setBannerUrl] = useState(target?.bannerUrl || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -30,7 +40,7 @@ export function ProfileFields({ own }: { own: boolean }) {
     setBio(target?.bio || '');
     setPronouns(target?.pronouns || '');
     setCustomStatus(target?.customStatus || '');
-    setAccentColor(target?.accentColor || COLORS[0]);
+    setAccentColor(target?.accentColor || COLORS[0].hex);
     setBannerUrl(target?.bannerUrl || '');
     setError('');
   }, [target?.id]);
@@ -90,8 +100,8 @@ export function ProfileFields({ own }: { own: boolean }) {
         <form onSubmit={save} className="space-y-3.5">
           {locked && (
             <div className="rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-3 text-xs">
-              <p className="flex items-center gap-1.5 font-medium text-amber-200"><ShieldAlert className="h-4 w-4" /> Guest account</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-muted">You can change your name and color. Guest access lasts 2 hours.</p>
+              <p className="flex items-center gap-1.5 font-medium text-amber-200"><ShieldAlert className="h-4 w-4" /> Guest profile</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-muted">You can change your display name and color. Create an account for an avatar, status and bio.</p>
               <Button type="button" size="sm" className="mt-2.5" onClick={() => { useStore.getState().setModal('profile', false); useStore.getState().setModal('settings', false); useStore.getState().setModal('auth', true); }}>Create an account</Button>
             </div>
           )}
@@ -108,33 +118,37 @@ export function ProfileFields({ own }: { own: boolean }) {
           </div>
 
           <div>
-            <span className="mb-1.5 block text-xs font-medium text-ink">Accent color</span>
+            <span className="mb-1.5 block text-xs font-medium text-ink">Profile color</span>
             <div className="flex flex-wrap gap-2.5">
               {COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setAccentColor(c)}
-                  className={cn('h-7 w-7 rounded-full transition-transform', accentColor === c && 'scale-110 ring-2 ring-accent ring-offset-2 ring-offset-surface')}
-                  style={{ background: c }}
-                  aria-label={`Color ${c}`}
-                />
+                <Tip key={c.hex} content={c.name}>
+                  <button
+                    type="button"
+                    onClick={() => setAccentColor(c.hex)}
+                    className={cn('h-8 w-8 rounded-full transition-transform hover:scale-105', accentColor.toLowerCase() === c.hex.toLowerCase() && 'ring-2 ring-white ring-offset-2 ring-offset-surface')}
+                    style={{ background: c.hex }}
+                    aria-label={`Color ${c.name}`}
+                    aria-pressed={accentColor.toLowerCase() === c.hex.toLowerCase()}
+                  />
+                </Tip>
               ))}
             </div>
           </div>
 
-          <label className="block">
-            <span className="mb-1.5 flex items-center gap-1 text-xs font-medium text-ink">Avatar URL {locked && <Lock className="h-3 w-3 text-muted" />}</span>
+          <div>
+            <span className="mb-1.5 flex items-center gap-1 text-xs font-medium text-ink">Avatar {locked && <Lock className="h-3 w-3 text-muted" />}</span>
             <div className="flex items-center gap-2">
-              <Input value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} disabled={locked} placeholder="https://..." className="min-w-0 flex-1" />
-              <Button type="button" variant="secondary" size="sm" className="h-10 shrink-0" disabled={locked} onClick={() => fileRef.current?.click()}><Upload className="h-3.5 w-3.5" /> Upload</Button>
+              <Input value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} disabled={locked} placeholder="Image URL (https://...)" className="min-w-0 flex-1" aria-label="Avatar URL" />
+              <Tip content={locked ? 'Guests cannot upload avatars' : 'PNG, JPG, WebP or GIF · up to 4 MB'} wrapTrigger={locked}>
+                <Button type="button" variant="secondary" size="sm" className="h-10 shrink-0" disabled={locked} onClick={() => fileRef.current?.click()}><Upload className="h-3.5 w-3.5" /> Upload</Button>
+              </Tip>
               <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (!f) return;
                 useStore.getState().uploadAvatar(f).then(() => setAvatarUrl(useStore.getState().user?.avatarUrl || '')).catch((err) => setError(err instanceof Error ? err.message : 'Upload failed'));
               }} />
             </div>
-          </label>
+          </div>
 
           <label className="block">
             <span className="mb-1.5 flex items-center gap-1 text-xs font-medium text-ink">Status {locked && <Lock className="h-3 w-3 text-muted" />}</span>
@@ -171,12 +185,12 @@ export function ProfileModal() {
       <DialogContent className="w-[min(540px,calc(100vw-32px))] p-5">
         <DialogHeader className="pr-8">
           <DialogTitle className="flex items-center gap-2"><UserRound className="h-4 w-4 text-accent" /> {own ? 'Profile' : profileUser?.displayName || 'Profile'}</DialogTitle>
-          <DialogDescription className="text-xs">{own ? 'Your name, avatar and status. Open full settings for devices, hotkeys and roles.' : 'Member profile'}</DialogDescription>
+          <DialogDescription className="text-xs">@{own ? user?.username : profileUser?.username}</DialogDescription>
         </DialogHeader>
         {own && (
           <div className="mb-4 flex justify-end">
             <Button size="sm" variant="outline" onClick={() => { setModal('profile', false); useStore.getState().openSettings('voice'); }}>
-              <Settings className="h-3.5 w-3.5" /> Full settings
+              <Settings className="h-3.5 w-3.5" /> Voice & device settings
             </Button>
           </div>
         )}

@@ -204,12 +204,12 @@ func (s *Service) resolveYouTubeAudio(ctx context.Context, videoID string, force
 		attempts := [][]string{
 			// 1. Standard yt-dlp clients + QuickJS n-challenge solver.
 			{},
-			// 2. Embedded clients (tv_embedded/web_embedded are friendlier on datacenter IPs) + Chrome TLS impersonation.
-			{"--extractor-args", "youtube:player_client=tv_embedded,web_embedded,mweb", "--impersonate", "chrome"},
-			// 3. Mobile / VR clients with quickjs enabled.
+			// 2. Safari/TV/embedded clients + Chrome TLS impersonation.
+			{"--extractor-args", "youtube:player_client=web_safari,tv,web_embedded", "--impersonate", "chrome"},
+			// 3. Mobile clients + impersonation.
 			{"--extractor-args", "youtube:player_client=android_vr,ios,mweb", "--impersonate", "chrome"},
-			// 4. Last yt-dlp attempt: any bestaudio format, impersonation automatic.
-			{"--extractor-args", "youtube:player_client=tv_embedded,android_vr,web_safari", "--impersonate", ""},
+			// 4. Embedded clients without impersonation.
+			{"--extractor-args", "youtube:player_client=web_embedded,web_safari,tv_simply"},
 		}
 		var lastErr error
 		for i, extra := range attempts {
@@ -322,7 +322,6 @@ func (s *Service) streamHTTPClient() *http.Client {
 // cache with HTTP Range support. Validates HMAC ticket (no JWT header needed).
 func (h *Handler) StreamAudio(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
-	w.Header().Set("Cache-Control", "private, no-store")
 	origin := r.Header.Get("Origin")
 	if origin != "" {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
@@ -366,10 +365,19 @@ func (h *Handler) StreamAudio(w http.ResponseWriter, r *http.Request) {
 
 	force := r.URL.Query().Get("refresh") == "1"
 	// Conversion runs detached from this HTTP request so an impatient tab refreshing
-	// never aborts the shared conversion for everyone else in the room.
-	mp3Path, err := h.svc.waitMP3(r.Context(), videoID, force)
+	// never aborts the shared conversion for everyone else in the room. Wait at most
+	// three minutes here; clients normally poll /mp3-status and only request the
+	// stream once the file is ready, so this is effectively instant.
+	waitCtx, cancelWait := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancelWait()
+	mp3Path, err := h.svc.waitMP3(waitCtx, videoID, force)
 	if err != nil {
 		if r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			w.Header().Set("Retry-After", "5")
+			apperror.WriteError(w, r, apperror.New(http.StatusServiceUnavailable, "MP3_NOT_READY", "This track is still converting. Try again in a moment."))
 			return
 		}
 		slog.Warn("MP3 stream unavailable", "room", roomID, "video", videoID, "error", err)

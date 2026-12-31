@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
-import { PlusCircle, Lock, Users, UserPlus, Search, MessageSquare, Check } from 'lucide-react';
+import { PlusCircle, Lock, Users, UserPlus, Search, MessageSquare, Check, Shield } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
 import { openUserMenuAt } from '@/components/user/UserContextMenu';
 import { useStore } from '@/store/useStore';
 import { getClient } from '@/services/runtime';
 import type { ServerMember, User } from '@/types/models';
 import { cn } from '@/lib/utils';
 import { canChangeTargetRole, canManageServer } from '@/services/server-permissions';
-import { Shield } from 'lucide-react';
 
 export function RoomModal() {
   const open = useStore((s) => s.openModal.room);
@@ -42,33 +42,39 @@ export function RoomModal() {
       <DialogContent className="w-[min(460px,calc(100vw-32px))]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><PlusCircle className="h-5 w-5 text-accent" /> New planet</DialogTitle>
-          <DialogDescription>Each planet has three moons. The surface hears all moons; each moon hears only itself.</DialogDescription>
+          <DialogDescription>A main voice room plus three moons for smaller groups. The surface hears all moons; each moon hears only itself.</DialogDescription>
         </DialogHeader>
         {user?.isGuest ? (
           <div className="rounded-panel border border-amber-400/25 bg-amber-400/[0.07] p-4 text-center">
             <Lock className="mx-auto mb-2 h-7 w-7 text-amber-300" />
             <p className="text-sm font-semibold text-ink">Guests cannot create planets</p>
-            <p className="mt-1 text-xs text-muted">Create a free account to add permanent planets and moons to a server.</p>
-            <Button className="mt-3" onClick={() => { setModal('room', false); setModal('auth', true); }}>Unlock with account</Button>
+            <p className="mt-1 text-xs text-muted">Create an account to add planets to a server.</p>
+            <Button className="mt-3" onClick={() => { setModal('room', false); setModal('auth', true); }}>Create an account</Button>
           </div>
         ) : activeServer && !canManageServer(activeServer, user) ? (
           <div className="rounded-panel border border-white/[0.07] bg-raised/40 p-4 text-center">
             <Lock className="mx-auto mb-2 h-6 w-6 text-muted" />
             <p className="text-sm font-semibold text-ink">Admins only</p>
-            <p className="mt-1 text-xs text-muted">Only server admins (and the superuser) can create planets on {activeServer.name}.</p>
+            <p className="mt-1 text-xs text-muted">Only server admins can create planets on {activeServer.name}.</p>
           </div>
         ) : (
           <form onSubmit={async (e) => {
             e.preventDefault();
+            const cleaned = moons.map((m) => m.trim());
+            if (new Set(cleaned.map((m) => m.toLowerCase())).size !== 3) {
+              setError('Give each moon a different name.');
+              return;
+            }
             setBusy(true); setError('');
-            try { await createRoom(name, topic, moons); } catch (err) { setError(err instanceof Error ? err.message : 'Could not create planet.'); } finally { setBusy(false); }
+            try { await createRoom(name.trim(), topic.trim(), [cleaned[0], cleaned[1], cleaned[2]]); } catch (err) { setError(err instanceof Error ? err.message : 'Could not create planet.'); } finally { setBusy(false); }
           }} className="space-y-3">
-            <div><label className="mb-1 block text-xs text-muted">Planet name (e.g. Venus, Mars, Saturn)</label><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Mars" minLength={2} maxLength={48} required /></div>
-            <div><label className="mb-1 block text-xs text-muted">Topic</label><Input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Chill on the surface or split into groups" maxLength={160} /></div>
+            <div><label className="mb-1 block text-xs text-muted">Planet name</label><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Mars" minLength={2} maxLength={48} required /></div>
+            <div><label className="mb-1 block text-xs text-muted">Topic (optional)</label><Input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="What is this space for?" maxLength={160} /></div>
             <div>
               <div className="mb-1.5 flex items-center justify-between">
-                <label className="text-xs font-medium text-ink">Three moons (sub-rooms)</label>
-                <span className="text-[10px] text-muted">Any moon names you like</span>
+                <Tip content="Moons are separate voice rooms around this planet. People on the surface hear all three.">
+                  <label className="cursor-help text-xs font-medium text-ink">Moon names (3)</label>
+                </Tip>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {moons.map((m, i) => (
@@ -77,7 +83,7 @@ export function RoomModal() {
               </div>
             </div>
             {error && <p className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{error}</p>}
-            <Button type="submit" className="w-full" disabled={busy || name.trim().length < 2}>{busy ? 'Placing in solar system...' : 'Create planet + 3 moons'}</Button>
+            <Button type="submit" className="w-full" disabled={busy || name.trim().length < 2}>{busy ? 'Creating...' : 'Create planet'}</Button>
           </form>
         )}
       </DialogContent>
@@ -118,7 +124,10 @@ export function MembersModal() {
   return (
     <Dialog open={open} onOpenChange={(v) => setModal('members', v)}>
       <DialogContent className="w-[min(500px,calc(100vw-32px))]">
-        <DialogHeader><DialogTitle className="flex items-center gap-2"><Users className="h-5 w-5 text-accent" /> Server members</DialogTitle><DialogDescription>People with a permanent membership on this server and their roles.</DialogDescription></DialogHeader>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Users className="h-5 w-5 text-accent" /> Server members {items.length ? <span className="text-xs font-normal text-muted">({items.length})</span> : null}</DialogTitle>
+          <DialogDescription>People with a permanent membership here. Admins manage settings, roles and planets.</DialogDescription>
+        </DialogHeader>
         {error && <p className="rounded-lg bg-amber-400/10 p-2.5 text-xs text-amber-200">{error}</p>}
         <div className="max-h-80 space-y-1.5 overflow-y-auto">
           {items.map((m) => {
@@ -134,24 +143,23 @@ export function MembersModal() {
                     });
                   }}
                   className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  title="View profile (right-click for options)"
                 >
                   <Avatar name={m.displayName} avatarUrl={m.avatarUrl} accentColor={m.accentColor} size="sm" />
                   <div className="min-w-0">
-                    <p className="truncate text-xs font-medium text-ink">{m.displayName} <span className="text-muted font-normal">@{m.username}</span></p>
+                    <p className="truncate text-xs font-medium text-ink">{m.displayName} <span className="font-normal text-muted">@{m.username}</span></p>
                     <p className="truncate text-[11px] text-muted">{m.isOwner ? 'Server creator' : m.customStatus || 'Member'}</p>
                   </div>
                 </button>
                 {locked ? (
-                  <div className="flex items-center gap-1.5">
-                    {m.role !== 'member' && <Badge tone="accent">{m.role === 'admin' ? 'Admin' : m.role}</Badge>}
-                    {m.role === 'member' && <Badge tone="neutral">Member</Badge>}
-                  </div>
+                  <Badge tone={m.role === 'admin' ? 'accent' : 'neutral'}>{m.role === 'admin' ? 'Admin' : 'Member'}</Badge>
                 ) : (
                   <select
                     value={m.role === 'admin' ? 'admin' : 'member'}
                     onChange={(e) => void changeRole(m, e.target.value as 'admin' | 'member')}
                     className={cn('h-8 rounded-lg border px-2 text-xs font-medium', m.role === 'admin' ? 'border-accent/35 bg-accent/10 text-accent' : 'border-white/[0.09] bg-bg text-ink')}
                     aria-label={`Role for ${m.displayName}`}
+                    title="Change server role"
                   >
                     <option value="admin">Admin</option>
                     <option value="member">Member</option>
@@ -164,7 +172,7 @@ export function MembersModal() {
         </div>
         <div className="mt-3 flex justify-end">
           <Button size="sm" variant="outline" onClick={() => { setModal('members', false); openServerSettings('roles'); }} data-testid="members-open-roles-page">
-            <Shield className="h-3.5 w-3.5" /> Roles & permissions
+            <Shield className="h-3.5 w-3.5" /> Manage roles
           </Button>
         </div>
       </DialogContent>
@@ -177,6 +185,8 @@ export function StartDMModal() {
   const setModal = useStore((s) => s.setModal);
   const openDirectDM = useStore((s) => s.openDirectDM);
   const openGroupDM = useStore((s) => s.openGroupDM);
+  const mode = useStore((s) => s.mode);
+  const meId = useStore((s) => s.user?.id);
   const [q, setQ] = useState('');
   const [results, setResults] = useState<User[]>([]);
   const [selected, setSelected] = useState<User[]>([]);
@@ -184,7 +194,7 @@ export function StartDMModal() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (open) { setSelected([]); setTitle(''); getClient().searchUsers('').then(setResults).catch(() => {}); }
+    if (open) { setQ(''); setSelected([]); setTitle(''); getClient().searchUsers('').then(setResults).catch(() => {}); }
   }, [open]);
 
   useEffect(() => {
@@ -192,12 +202,14 @@ export function StartDMModal() {
     return () => clearTimeout(t);
   }, [q]);
 
+  const visibleResults = results.filter((u) => u.id !== meId);
+
   const start = async () => {
     if (!selected.length) return;
     setBusy(true);
     try {
       if (selected.length === 1) await openDirectDM(selected[0].id);
-      else await openGroupDM(title || 'Group call room', selected.map((u) => u.id));
+      else await openGroupDM(title.trim() || 'Group chat', selected.map((u) => u.id));
     } finally { setBusy(false); }
   };
 
@@ -206,7 +218,7 @@ export function StartDMModal() {
       <DialogContent className="w-[min(480px,calc(100vw-32px))]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><UserPlus className="h-5 w-5 text-accent" /> New direct message</DialogTitle>
-          <DialogDescription>Pick people to chat or call privately.</DialogDescription>
+          <DialogDescription>Select one person for a private chat, or several to start a group.</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <label className="relative block">
@@ -217,21 +229,24 @@ export function StartDMModal() {
           {selected.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {selected.map((u) => (
-                <button key={u.id} onClick={() => setSelected(selected.filter((x) => x.id !== u.id))} className="flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs text-accent">
-                  {u.displayName} <span aria-hidden>×</span>
-                </button>
+                <Tip key={u.id} content={`Remove ${u.displayName}`}>
+                  <button onClick={() => setSelected(selected.filter((x) => x.id !== u.id))} aria-label={`Remove ${u.displayName}`} className="flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs text-accent">
+                    {u.displayName} <span aria-hidden>×</span>
+                  </button>
+                </Tip>
               ))}
             </div>
           )}
-          {selected.length > 1 && <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Group name" maxLength={64} />}
+          {selected.length > 1 && <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Group name (optional)" maxLength={64} />}
 
           <div className="max-h-56 space-y-1 overflow-y-auto rounded-control border border-white/[0.07] p-1.5">
-            {results.map((u) => {
+            {visibleResults.map((u) => {
               const isSel = selected.some((x) => x.id === u.id);
               return (
                 <button
                   key={u.id}
                   onClick={() => setSelected(isSel ? selected.filter((x) => x.id !== u.id) : [...selected, u])}
+                  aria-pressed={isSel}
                   className={cn('flex w-full items-center gap-3 rounded-lg p-2 text-left', isSel ? 'bg-accent/15' : 'hover:bg-white/5')}
                 >
                   <Avatar name={u.displayName} avatarUrl={u.avatarUrl} accentColor={u.accentColor} size="sm" />
@@ -243,11 +258,13 @@ export function StartDMModal() {
                 </button>
               );
             })}
-            {!results.length && <p className="p-3 text-center text-xs text-muted">No users found. (Demo users: kairos, mira, theo, jun)</p>}
+            {!visibleResults.length && (
+              <p className="p-3 text-center text-xs text-muted">{mode === 'demo' ? 'No matching users. Try kairos, mira, theo or jun.' : 'No matching users found.'}</p>
+            )}
           </div>
 
           <Button className="w-full" disabled={!selected.length || busy} onClick={() => void start()}>
-            <MessageSquare className="h-4 w-4" /> {selected.length > 1 ? `Start group DM (${selected.length})` : 'Open private conversation'}
+            <MessageSquare className="h-4 w-4" /> {selected.length > 1 ? `Start group chat (${selected.length})` : selected.length === 1 ? `Message ${selected[0].displayName}` : 'Start conversation'}
           </Button>
         </div>
       </DialogContent>

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Search, Plus, ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen, Lock, Globe,
-  MessageSquare, Settings, Compass, Users, MicOff, VolumeX, UserPlus, Orbit, Shield,
+  Search, Plus, X, ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen, Lock, Globe,
+  MessageSquare, Settings, Compass, Users, MicOff, VolumeX, UserPlus, Orbit, Shield, MonitorUp, Video,
 } from 'lucide-react';
 import { useStore } from '@/store/useStore';
 import { getClient } from '@/services/runtime';
 import { Avatar } from '@/components/ui/avatar';
+import { Tip, TipLines } from '@/components/ui/tooltip';
 import { PlanetArt, MoonArt } from '@/components/space/PlanetArt';
 import { cn } from '@/lib/utils';
 import { canManageServer } from '@/services/server-permissions';
@@ -23,6 +24,7 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
     servers, activeServerId, openServerHub,
     user, setModal, viewMode, activeDMId, selectDM, dms,
     friends, userAudioPrefs, selectServer, joinRoom, openServerSettings,
+    watchStream, focusedStreamKey, stageOpen,
   } = useStore();
 
   const activeServer = servers.find((s) => s.id === activeServerId);
@@ -115,77 +117,143 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
 
   const filteredServers = useMemo(() => servers.filter((s) => serverMatchesQuery(s, s.id === activeServerId ? rooms : (extraTrees[s.id]?.rooms || []))), [servers, activeServerId, rooms, extraTrees, q]);
 
+  const activeStreams = useMemo(() => {
+    const out: Array<{ userId: string; displayName: string; avatarUrl: string; accentColor: string; roomId: string; roomName: string }> = [];
+    const seen = new Set<string>();
+    for (const r of rooms) {
+      for (const p of r.participants) {
+        if (!p.screenSharing || seen.has(p.userId)) continue;
+        seen.add(p.userId);
+        const parent = r.parentId ? rooms.find((x) => x.id === r.parentId) : null;
+        out.push({
+          userId: p.userId,
+          displayName: p.displayName,
+          avatarUrl: p.avatarUrl,
+          accentColor: p.accentColor,
+          roomId: r.id,
+          roomName: parent ? `${parent.name} / ${r.name}` : r.name,
+        });
+      }
+    }
+    return out;
+  }, [rooms]);
+
+  const countServerStreams = (srvRooms: Room[]) =>
+    srvRooms.reduce((sum, r) => sum + r.participants.filter((p) => p.screenSharing).length, 0);
+
   // ------------------------------------------------------------------
   // Collapsed Discord-like rail
   // ------------------------------------------------------------------
   if (leftCollapsed) {
     return (
       <aside className="glass z-20 flex h-full w-[70px] flex-col items-center border-y-0 border-l-0 py-2.5" aria-label="Quick navigation rail">
-        <button onClick={toggleLeftCollapsed} className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl text-muted hover:bg-white/5 hover:text-ink" title="Expand navigation" aria-label="Expand navigation">
-          <PanelLeftOpen className="h-4 w-4" />
-        </button>
-        <div className="flex w-full flex-1 flex-col items-center gap-2 overflow-y-auto px-2">
-          <button
-            onClick={() => { if (user?.isGuest) { setModal('auth', true); return; } if (dms.length) void selectDM(dms[0].id); else setModal('startDM', true); }}
-            className={cn('flex h-11 w-11 items-center justify-center rounded-2xl border transition-all', viewMode === 'dm' ? 'border-accent/50 bg-accent/20 text-accent' : 'border-white/[0.07] bg-white/[0.04] text-accent hover:rounded-xl')}
-            title="Direct messages" aria-label="Direct messages"
-          >
-            <MessageSquare className="h-5 w-5" />
+        <Tip content="Expand navigation" side="right">
+          <button onClick={toggleLeftCollapsed} className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl text-muted hover:bg-white/5 hover:text-ink" aria-label="Expand navigation">
+            <PanelLeftOpen className="h-4 w-4" />
           </button>
+        </Tip>
+        <div className="flex w-full flex-1 flex-col items-center gap-2 overflow-y-auto px-2">
+          <Tip content={user?.isGuest ? 'Direct messages (sign in required)' : 'Direct messages'} side="right">
+            <button
+              onClick={() => { if (user?.isGuest) { setModal('auth', true); return; } if (dms.length) void selectDM(dms[0].id); else setModal('startDM', true); }}
+              className={cn('flex h-11 w-11 items-center justify-center rounded-2xl border transition-all', viewMode === 'dm' ? 'border-accent/50 bg-accent/20 text-accent' : 'border-white/[0.07] bg-white/[0.04] text-accent hover:rounded-xl')}
+              aria-label="Direct messages"
+            >
+              <MessageSquare className="h-5 w-5" />
+            </button>
+          </Tip>
           <div className="my-1 h-px w-8 bg-white/[0.08]" />
           {servers.map((s) => {
             const active = s.id === activeServerId;
+            const hasStream = countServerStreams(active ? rooms : (extraTrees[s.id]?.rooms || [])) > 0;
             return (
-              <button
-                key={s.id}
-                onClick={() => void selectServer(s.id)}
-                className={cn(
-                  'group relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-xs font-bold transition-all',
-                  active ? 'bg-accent text-on-accent ring-2 ring-accent/40' : 'bg-white/[0.05] text-ink/80 hover:bg-accent/20 hover:text-accent',
-                )}
-                title={`${s.name} — expand to see planets & moons`}
-              >
-                {s.iconUrl ? <img src={s.iconUrl} alt="" className="h-full w-full object-cover" /> : s.name.slice(0, 2).toUpperCase()}
-                {active && <span className="absolute -left-0.5 top-1/2 h-6 w-1 -translate-y-1/2 rounded-full bg-white" />}
-              </button>
+              <Tip key={s.id} content={hasStream ? `${s.name} — screen sharing live! Expand or click to watch.` : active ? `${s.name} (current server)` : `Switch to ${s.name}`} side="right">
+                <button
+                  onClick={() => void selectServer(s.id)}
+                  className={cn(
+                    'group relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-xs font-bold transition-all',
+                    active ? 'bg-accent text-on-accent ring-2 ring-accent/40' : 'bg-white/[0.05] text-ink/80 hover:bg-accent/20 hover:text-accent',
+                    hasStream && 'ring-2 ring-emerald-400/70',
+                  )}
+                  aria-label={`Switch to ${s.name}${hasStream ? ' (screen share live)' : ''}`}
+                >
+                  {s.iconUrl ? <img src={s.iconUrl} alt="" className="h-full w-full object-cover" /> : s.name.slice(0, 2).toUpperCase()}
+                  {hasStream && <span className="absolute right-1 top-1 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-[#111411]" />}
+                  {active && <span className="absolute -left-0.5 top-1/2 h-6 w-1 -translate-y-1/2 rounded-full bg-white" />}
+                </button>
+              </Tip>
             );
           })}
         </div>
         <div className="flex flex-col items-center gap-2 pt-2">
-          <button onClick={() => openServerHub('discover')} className="flex h-10 w-10 items-center justify-center rounded-xl text-muted hover:bg-white/5 hover:text-accent" title="Discover servers" aria-label="Discover servers">
-            <Compass className="h-4 w-4" />
-          </button>
-          <button onClick={() => useStore.getState().openProfile()} className="rounded-full focus-visible:outline-accent" title={user?.displayName || 'Profile'}>
-            <Avatar name={user?.displayName || 'You'} avatarUrl={user?.avatarUrl} accentColor={user?.accentColor} size="sm" isGuest={user?.isGuest} />
-          </button>
+          <Tip content="Discover servers" side="right">
+            <button onClick={() => openServerHub('discover')} className="flex h-10 w-10 items-center justify-center rounded-xl text-muted hover:bg-white/5 hover:text-accent" aria-label="Discover servers">
+              <Compass className="h-4 w-4" />
+            </button>
+          </Tip>
+          <Tip content="Your profile" side="right">
+            <button onClick={() => useStore.getState().openProfile()} className="rounded-full focus-visible:outline-accent" aria-label="Your profile">
+              <Avatar name={user?.displayName || 'You'} avatarUrl={user?.avatarUrl} accentColor={user?.accentColor} size="sm" isGuest={user?.isGuest} />
+            </button>
+          </Tip>
         </div>
       </aside>
     );
   }
 
-  const renderMemberRow = (p: Participant | { userId: string; username: string; displayName: string; avatarUrl: string; accentColor: string; isGuest?: boolean; roomId?: string; micMuted?: boolean; speaking?: boolean }, serverId: string) => {
+  const renderMemberRow = (p: Participant | { userId: string; username: string; displayName: string; avatarUrl: string; accentColor: string; isGuest?: boolean; roomId?: string; micMuted?: boolean; speaking?: boolean; screenSharing?: boolean; cameraOn?: boolean }, serverId: string) => {
     const pref = userAudioPrefs[p.userId];
     const isSelf = p.userId === user?.id;
     const roomId = (p as Participant).roomId || serverId;
+    const isSharing = Boolean(p.screenSharing);
+    const isWatching = stageOpen && focusedStreamKey === `screen:${p.userId}`;
     return (
-      <button
-        key={`${serverId}:${p.userId}`}
-        data-user-menu-trigger="true"
-        onClick={(e) => openMemberMenu(e, { ...p, roomId })}
-        onContextMenu={(e) => openMemberMenu(e, { ...p, roomId })}
-        title={`${p.displayName}${isSelf ? ' (you)' : ''} — click or right-click for volume, mute, friend, DM`}
-        className="group flex min-h-[30px] w-full items-center gap-2 rounded-lg px-1.5 py-0.5 text-left transition-colors hover:bg-white/[0.05]"
-      >
-        <span className="relative shrink-0">
-          <Avatar name={p.displayName} avatarUrl={p.avatarUrl} accentColor={p.accentColor} size="xs" speaking={Boolean(p.speaking)} micMuted={Boolean(p.micMuted)} isGuest={p.isGuest} className="!h-5 !w-5" />
-          {isSelf && <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent ring-2 ring-[#111311]" title="You" />}
-        </span>
-        <span className={cn('min-w-0 flex-1 truncate text-[11px]', isSelf ? 'font-medium text-accent' : pref?.muted ? 'text-muted/60 line-through decoration-danger/60' : 'text-ink/80')}>
-          {isSelf ? 'You' : p.displayName}
-        </span>
+      <div key={`${serverId}:${p.userId}`} className="group flex min-h-[32px] w-full items-center gap-0.5 rounded-lg pr-1 transition-colors hover:bg-white/[0.05]">
+        <Tip
+          content={
+            <TipLines
+              title={`${p.displayName}${isSelf ? ' (you)' : ''}`}
+              detail={`${isSharing ? 'Sharing screen · ' : ''}${pref?.muted ? 'Muted locally · ' : ''}${p.micMuted ? 'Mic off · ' : ''}Click for volume, profile and options`}
+            />
+          }
+          side="right"
+        >
+          <button
+            data-user-menu-trigger="true"
+            onClick={(e) => openMemberMenu(e, { ...p, roomId })}
+            onContextMenu={(e) => openMemberMenu(e, { ...p, roomId })}
+            className="flex min-w-0 flex-1 items-center gap-2 px-1.5 py-0.5 text-left"
+          >
+            <span className="relative shrink-0">
+              <Avatar name={p.displayName} avatarUrl={p.avatarUrl} accentColor={p.accentColor} size="xs" speaking={Boolean(p.speaking)} micMuted={Boolean(p.micMuted)} isGuest={p.isGuest} className="!h-5 !w-5" />
+              {isSelf && <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent ring-2 ring-[#111311]" />}
+            </span>
+            <span className={cn('min-w-0 flex-1 truncate text-[11px]', isSelf ? 'font-medium text-accent' : isSharing ? 'font-medium text-emerald-200' : pref?.muted ? 'text-muted/60 line-through decoration-danger/60' : 'text-ink/80')}>
+              {isSelf ? 'You' : p.displayName}
+            </span>
+          </button>
+        </Tip>
+        {(p as Participant).cameraOn && <Video className="h-3 w-3 shrink-0 text-muted/70" aria-label="Camera on" />}
+        {isSharing && (
+          <Tip content={<TipLines title={`Watch ${p.displayName}'s screen`} detail={roomId !== serverId ? 'Joins this voice zone and opens the stream.' : 'Opens the live screen stream now.'} />} side="right">
+            <button
+              onClick={(e) => { e.stopPropagation(); void watchStream(p.userId, (p as Participant).roomId, serverId); }}
+              onContextMenu={(e) => openMemberMenu(e, { ...p, roomId })}
+              className={cn(
+                'flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[9px] font-extrabold tracking-wide transition-colors',
+                isWatching ? 'bg-accent text-on-accent' : 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25',
+              )}
+              aria-label={`Watch ${p.displayName}'s screen`}
+              data-testid={`room-list-watch-stream-${p.userId}`}
+            >
+              <MonitorUp className="h-3 w-3" />
+              <span>LIVE</span>
+            </button>
+          </Tip>
+        )}
         {pref?.muted && <VolumeX className="h-3 w-3 shrink-0 text-danger/80" aria-label="Muted locally" />}
         {p.micMuted && !pref?.muted && <MicOff className="h-3 w-3 shrink-0 text-muted/60" aria-label="Microphone muted" />}
-      </button>
+      </div>
     );
   };
 
@@ -194,61 +262,122 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
       {/* Brand + active server switcher */}
       <div className="shrink-0 px-3 pb-2 pt-2.5">
         <div className="flex items-center gap-1">
-          <button
-            onClick={() => openServerHub('discover')}
-            className="lift flex h-12 min-w-0 flex-1 items-center gap-2.5 rounded-xl border border-white/[0.07] bg-gradient-to-r from-accent/[0.10] to-transparent px-2.5 text-left hover:border-accent/30"
-            title="Switch or discover servers"
-            data-testid="server-switcher-button"
-          >
-            {activeServer?.iconUrl ? (
-              <img src={activeServer.iconUrl} alt="" className="h-8 w-8 shrink-0 rounded-xl object-cover ring-1 ring-white/10" />
-            ) : (
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/15 text-xs font-bold text-accent">
-                {activeServer ? activeServer.name.slice(0, 2).toUpperCase() : 'NB'}
+          <Tip content="Switch servers, use an invite or discover public servers" align="start">
+            <button
+              onClick={() => openServerHub('discover')}
+              className="lift flex h-12 min-w-0 flex-1 items-center gap-2.5 rounded-xl border border-white/[0.07] bg-gradient-to-r from-accent/[0.10] to-transparent px-2.5 text-left hover:border-accent/30"
+              data-testid="server-switcher-button"
+            >
+              {activeServer?.iconUrl ? (
+                <img src={activeServer.iconUrl} alt="" className="h-8 w-8 shrink-0 rounded-xl object-cover ring-1 ring-white/10" />
+              ) : (
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/15 text-xs font-bold text-accent">
+                  {activeServer ? activeServer.name.slice(0, 2).toUpperCase() : 'NB'}
+                </span>
+              )}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-xs font-semibold text-ink">{activeServer?.name || 'Nebula'}</span>
+                <span className="flex items-center gap-1 text-[10px] text-muted">
+                  {activeServer?.isPublic !== false ? <Globe className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />}
+                  Switch or join servers
+                </span>
               </span>
-            )}
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-semibold text-ink">{activeServer?.name || 'Nebula'}</span>
-              <span className="flex items-center gap-1 text-[10px] text-muted">
-                {activeServer?.isPublic !== false ? <Globe className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />}
-                {activeServer?.isPublic !== false ? 'Public space' : 'Private space'}
-              </span>
-            </span>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
-          </button>
-          <button
-            onClick={() => openServerSettings('roles')}
-            className="flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-white/5 hover:text-accent"
-            title="Server roles and settings"
-            aria-label="Server roles and settings"
-            data-testid="header-server-roles-button"
-          >
-            <Shield className="h-4 w-4" />
-          </button>
-          <button onClick={toggleLeftCollapsed} className="flex h-11 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-white/5 hover:text-ink" aria-label="Collapse navigation" title="Collapse to rail">
-            <PanelLeftClose className="h-4 w-4" />
-          </button>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
+            </button>
+          </Tip>
+          <Tip content="Roles and permissions">
+            <button
+              onClick={() => openServerSettings('roles')}
+              className="flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-white/5 hover:text-accent"
+              aria-label="Server roles and permissions"
+              data-testid="header-server-roles-button"
+            >
+              <Shield className="h-4 w-4" />
+            </button>
+          </Tip>
+          <Tip content="Collapse to icon rail">
+            <button onClick={toggleLeftCollapsed} className="flex h-11 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-white/5 hover:text-ink" aria-label="Collapse navigation">
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          </Tip>
         </div>
       </div>
 
       {/* Search */}
       <div className="shrink-0 px-3 pb-2">
-        <label className="relative block">
-          <span className="sr-only">Search servers, planets, moons or people</span>
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-          <input
-            ref={searchInputRef}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search space or people…"
-            className="h-9 w-full rounded-xl border border-border bg-bg/70 pl-8 pr-11 text-xs text-ink placeholder:text-muted/70 focus:border-accent/50 focus:outline-none"
-          />
-          <kbd className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 rounded border border-white/[0.07] bg-white/5 px-1 text-[9px] text-muted">Ctrl K</kbd>
-        </label>
+        <div className="relative">
+          <Tip content="Search servers, planets, moons and people" shortcut="Ctrl K" align="start">
+            <label className="relative block">
+              <span className="sr-only">Search servers, planets, moons or people</span>
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+              <input
+                ref={searchInputRef}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }}
+                placeholder="Search rooms or people…"
+                className="h-9 w-full rounded-xl border border-border bg-bg/70 pl-8 pr-9 text-xs text-ink placeholder:text-muted/70 focus:border-accent/50 focus:outline-none"
+              />
+              {!query && <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-white/[0.07] bg-white/5 px-1 text-[9px] text-muted">Ctrl K</kbd>}
+            </label>
+          </Tip>
+          {query && (
+            <button
+              type="button"
+              onClick={() => { setQuery(''); searchInputRef.current?.focus(); }}
+              className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-muted hover:bg-white/[0.06] hover:text-ink"
+              aria-label="Clear search"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Unified tree */}
       <div className="flex-1 space-y-3 overflow-y-auto px-2.5 pb-3">
+        {/* ================= LIVE SCREEN SHARES (Discord "Live now") ================= */}
+        {activeStreams.length > 0 && (!q || activeStreams.some((s) => s.displayName.toLowerCase().includes(q) || s.roomName.toLowerCase().includes(q))) && (
+          <section aria-label="Live screen shares" className="rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.06] p-2" data-testid="sidebar-live-streams">
+            <div className="mb-1.5 flex items-center justify-between px-1">
+              <span className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]" /> Live now · {activeStreams.length}
+              </span>
+              <button onClick={() => void useStore.getState().expandStage()} className="text-[10px] font-medium text-muted hover:text-ink">Open stage</button>
+            </div>
+            <div className="space-y-1">
+              {activeStreams.slice(0, 5).map((s) => {
+                const watching = stageOpen && focusedStreamKey === `screen:${s.userId}`;
+                return (
+                  <button
+                    key={s.userId}
+                    onClick={() => void watchStream(s.userId, s.roomId, activeServerId || undefined)}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-xl border px-2 py-1.5 text-left transition-all',
+                      watching ? 'border-accent/40 bg-accent/15' : 'border-white/[0.06] bg-[#121612] hover:border-emerald-400/35 hover:bg-emerald-500/10',
+                    )}
+                    data-testid={`sidebar-live-card-${s.userId}`}
+                  >
+                    <div className="relative shrink-0">
+                      <Avatar name={s.displayName} avatarUrl={s.avatarUrl} accentColor={s.accentColor} size="xs" className="!h-7 !w-7" />
+                      <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-400 text-black ring-2 ring-[#121612]">
+                        <MonitorUp className="h-2 w-2" />
+                      </span>
+                    </div>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-semibold text-ink">{s.displayName}</span>
+                      <span className="block truncate text-[10px] text-muted">{s.roomName}</span>
+                    </span>
+                    <span className={cn('shrink-0 rounded-md px-2 py-1 text-[10px] font-bold', watching ? 'bg-accent/20 text-accent' : 'bg-emerald-500 text-black')}>
+                      {watching ? 'Watching' : 'Watch'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {/* ================= DIRECT MESSAGES ================= */}
         <section aria-label="Direct messages">
           <div className="group flex items-center justify-between rounded-lg px-1.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
@@ -256,13 +385,15 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
               {dmSectionOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
               <MessageSquare className="h-3 w-3 text-accent" /> Direct messages
             </button>
-            <button
-              onClick={() => { if (user?.isGuest) setModal('auth', true); else setModal('startDM', true); }}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-accent/15 hover:text-accent"
-              title="New direct message" aria-label="New direct message"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
+            <Tip content={user?.isGuest ? 'Sign in to send direct messages' : 'New direct message'}>
+              <button
+                onClick={() => { if (user?.isGuest) setModal('auth', true); else setModal('startDM', true); }}
+                className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-accent/15 hover:text-accent"
+                aria-label="New direct message"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </Tip>
           </div>
 
           {dmSectionOpen && (
@@ -350,13 +481,17 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
               <Orbit className="h-3 w-3 text-accent" /> Servers <span className="rounded-full bg-white/[0.06] px-1.5 text-[9px] text-muted">{servers.length}</span>
             </button>
             <div className="flex items-center gap-0.5">
-              <button onClick={() => openServerHub('discover')} className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-accent/15 hover:text-accent" title="Discover public servers" aria-label="Discover servers">
-                <Compass className="h-3.5 w-3.5" />
-              </button>
-              {user && !user.isGuest && (
-                <button onClick={() => openServerHub('create')} className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-accent/15 hover:text-accent" title="Create server" aria-label="Create server">
-                  <Plus className="h-3.5 w-3.5" />
+              <Tip content="Discover public servers" side="right">
+                <button onClick={() => openServerHub('discover')} className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-accent/15 hover:text-accent" aria-label="Discover servers">
+                  <Compass className="h-3.5 w-3.5" />
                 </button>
+              </Tip>
+              {user && !user.isGuest && (
+                <Tip content="Create a server" side="right">
+                  <button onClick={() => openServerHub('create')} className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-accent/15 hover:text-accent" aria-label="Create server">
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </Tip>
               )}
             </div>
           </div>
@@ -378,15 +513,11 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
                     <div className={cn('flex items-center border-l-2 transition-colors', isActiveSrv ? 'border-accent bg-accent/[0.07]' : 'border-transparent hover:bg-white/[0.03]')}>
                       <button
                         onClick={() => {
-                          if (!isActiveSrv) {
-                            void selectServer(srv.id);
-                            setCollapsedServers((c) => ({ ...c, [srv.id]: false }));
-                          } else {
-                            setCollapsedServers((c) => ({ ...c, [srv.id]: true }));
-                          }
+                          if (!isActiveSrv) void selectServer(srv.id);
+                          setCollapsedServers((c) => ({ ...c, [srv.id]: false }));
                         }}
                         className="flex min-h-[46px] min-w-0 flex-1 items-center gap-2.5 px-2.5 py-1.5 text-left"
-                        title={isActiveSrv ? `Current server: ${srv.name}` : `Switch to ${srv.name}`}
+                        title={isActiveSrv ? `${srv.name} (current server)` : `Switch to ${srv.name}`}
                       >
                         {srv.iconUrl ? (
                           <img src={srv.iconUrl} alt="" className="h-7 w-7 shrink-0 rounded-lg object-cover" />
@@ -397,7 +528,7 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
                         )}
                         <span className="min-w-0 flex-1">
                           <span className={cn('block truncate text-xs font-semibold', isActiveSrv ? 'text-ink' : 'text-ink/85')}>{srv.name}</span>
-                          <span className="block text-[10px] text-muted">{isActiveSrv ? 'Connected space' : `${srv.memberCount || ''} ${srv.isPublic ? 'public' : 'private'}`}</span>
+                          <span className="block text-[10px] text-muted">{srv.memberCount} {srv.memberCount === 1 ? 'member' : 'members'}</span>
                         </span>
                       </button>
                       <button
@@ -428,27 +559,45 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
                             const planetExpanded = !(collapsedPlanets[p.id] ?? false);
                             const onSurface = isActiveSrv && activeRoomId === p.id && viewMode === 'map';
                             const totalInSystem = p.participants.length + moons.reduce((n, m) => n + m.participants.length, 0);
+                            const planetLiveShares = p.participants.filter((pt) => pt.screenSharing)
+                              .concat(moons.flatMap((m) => m.participants.filter((pt) => pt.screenSharing)));
+                            const firstPlanetShare = planetLiveShares[0];
                             const surfacePeople = p.participants.filter((pt) => memberMatches(pt.displayName) || memberMatches(p.name) || serverActive);
                             const moonsFiltered = moons.filter((m) => !q || serverActive || m.name.toLowerCase().includes(q) || m.participants.some((pt) => memberMatches(pt.displayName)) || memberMatches(p.name));
 
                             return (
                               <div key={p.id} className="relative">
                                 <div className={cn('flex items-center rounded-xl transition-colors', onSurface ? 'bg-accent/[0.13] text-accent' : 'hover:bg-white/[0.04]')}>
-                                  <button
-                                    onClick={() => void enterZone(srv.id, p.id)}
-                                    title={`${p.name} surface (hears all moons)`}
-                                    className="flex min-h-[38px] min-w-0 flex-1 items-center gap-2 px-1.5 py-1 text-left"
+                                  <Tip
+                                    side="right"
+                                    content={<TipLines title={`${p.name} surface`} detail={[`Hears surface and all ${moons.length} moons`, p.topic, `${p.participants.length} on surface · ${totalInSystem} total in system`].filter(Boolean).join(' · ')} />}
                                   >
-                                    <PlanetArt name={p.name} size={24} />
-                                    <span className="min-w-0 flex-1">
-                                      <span className={cn('block truncate text-xs font-semibold', onSurface ? 'text-accent' : 'text-ink')}>{p.name}</span>
-                                    </span>
-                                    {totalInSystem > 0 && (
-                                      <span className="flex items-center gap-1 rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-medium text-muted">
-                                        <Users className="h-2.5 w-2.5" />{totalInSystem}
+                                    <button
+                                      onClick={() => void enterZone(srv.id, p.id)}
+                                      className="flex min-h-[38px] min-w-0 flex-1 items-center gap-2 px-1.5 py-1 text-left"
+                                    >
+                                      <PlanetArt name={p.name} size={24} />
+                                      <span className="min-w-0 flex-1">
+                                        <span className={cn('block truncate text-xs font-semibold', onSurface ? 'text-accent' : 'text-ink')}>{p.name}</span>
                                       </span>
-                                    )}
-                                  </button>
+                                      {totalInSystem > 0 && (
+                                        <span className="flex items-center gap-1 rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-medium text-muted" aria-label={`${totalInSystem} people in system`}>
+                                          <Users className="h-2.5 w-2.5" />{totalInSystem}
+                                        </span>
+                                      )}
+                                    </button>
+                                  </Tip>
+                                  {firstPlanetShare && (
+                                    <Tip content={`Watch ${firstPlanetShare.displayName}'s live screen`}>
+                                      <button
+                                        onClick={(e) => { e.stopPropagation(); void watchStream(firstPlanetShare.userId, firstPlanetShare.roomId, srv.id); }}
+                                        className="flex h-7 shrink-0 items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 text-[9px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                                        aria-label={`Watch live screen in ${p.name}`}
+                                      >
+                                        <MonitorUp className="h-3 w-3" />{planetLiveShares.length > 1 ? planetLiveShares.length : ''}
+                                      </button>
+                                    </Tip>
+                                  )}
                                   <button
                                     onClick={() => setCollapsedPlanets((c) => ({ ...c, [p.id]: planetExpanded }))}
                                     className="flex h-9 w-7 shrink-0 items-center justify-center text-muted hover:text-ink"
@@ -468,11 +617,15 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
                                     {moonsFiltered.map((m) => {
                                       const onMoon = isActiveSrv && activeRoomId === m.id && viewMode === 'map';
                                       const moonPeople = m.participants.filter((pt) => memberMatches(pt.displayName) || serverActive || memberMatches(m.name) || memberMatches(p.name));
+                                      const moonSharer = m.participants.find((pt) => pt.screenSharing);
                                       return (
                                         <div key={m.id} className="pt-0.5">
+                                          <Tip
+                                            side="right"
+                                            content={<TipLines title={m.name} detail={[m.topic, `Hears ${m.name} only · ${m.participants.length} in voice`].filter(Boolean).join(' · ')} />}
+                                          >
                                           <button
                                             onClick={() => void enterZone(srv.id, m.id)}
-                                            title={m.topic || `${m.name} moon (isolated voice)`}
                                             className={cn(
                                               'flex min-h-[34px] w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors',
                                               onMoon ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-white/[0.04] hover:text-ink',
@@ -483,6 +636,19 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
                                             {m.participants.some((x) => x.speaking) && <span className="h-1.5 w-1.5 rounded-full bg-speaking shadow-[0_0_6px_#48B880]" />}
                                             {m.participants.length > 0 && <span className="text-[9px] text-muted/80">{m.participants.length}</span>}
                                           </button>
+                                          </Tip>
+                                          {moonSharer && (
+                                            <div className="-mt-0.5 mb-0.5 flex justify-end pr-1">
+                                              <button
+                                                onClick={() => void watchStream(moonSharer.userId, m.id, srv.id)}
+                                                className="flex h-5 items-center gap-1 rounded bg-emerald-500/15 px-1.5 text-[9px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                                                title={`Watch ${moonSharer.displayName}'s screen in ${m.name}`}
+                                                aria-label={`Watch screen share in ${m.name}`}
+                                              >
+                                                <MonitorUp className="h-2.5 w-2.5" /> Screen live
+                                              </button>
+                                            </div>
+                                          )}
                                           {moonPeople.length > 0 && (
                                             <div className="ml-2.5 border-l border-white/[0.06] pl-2">
                                               {moonPeople.map((pt) => renderMemberRow(pt, srv.id))}
@@ -522,16 +688,20 @@ export function RoomList({ searchInputRef }: { searchInputRef: React.RefObject<H
       {/* Bottom profile bar */}
       <div className="shrink-0 border-t border-white/[0.07] p-2.5">
         <div className="flex items-center gap-2 rounded-xl bg-white/[0.03] p-1.5">
-          <button onClick={() => useStore.getState().openProfile()} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left" title="Open profile">
-            <Avatar name={user?.displayName || 'You'} avatarUrl={user?.avatarUrl} accentColor={user?.accentColor} size="sm" isGuest={user?.isGuest} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-medium text-ink">{user?.displayName}</span>
-              <span className="block truncate text-[10px] text-muted">{user?.isGuest ? 'Guest pass' : user?.customStatus || 'Online'}</span>
-            </span>
-          </button>
-          <button onClick={() => setModal('settings', true)} className="flex h-10 w-9 items-center justify-center rounded-lg text-muted hover:bg-white/10 hover:text-ink" aria-label="Settings" title="Settings">
-            <Settings className="h-3.5 w-3.5" />
-          </button>
+          <Tip content={user?.isGuest ? 'View profile or create a permanent account' : 'View and edit your profile'} align="start">
+            <button onClick={() => useStore.getState().openProfile()} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left">
+              <Avatar name={user?.displayName || 'You'} avatarUrl={user?.avatarUrl} accentColor={user?.accentColor} size="sm" isGuest={user?.isGuest} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-xs font-medium text-ink">{user?.displayName}</span>
+                <span className="block truncate text-[10px] text-muted">{user?.isGuest ? 'Guest' : user?.customStatus || 'Online'}</span>
+              </span>
+            </button>
+          </Tip>
+          <Tip content="Settings (Esc to close)">
+            <button onClick={() => setModal('settings', true)} className="flex h-10 w-9 items-center justify-center rounded-lg text-muted hover:bg-white/10 hover:text-ink" aria-label="Settings">
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          </Tip>
         </div>
       </div>
     </aside>

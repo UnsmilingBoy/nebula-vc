@@ -2,12 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '@/store/useStore';
 import { getClient } from '@/services/runtime';
 import { setSinkIdSafe } from '@/services/audio-devices';
+import type { MP3Status } from '@/types/models';
 
 /**
  * Persistent MP3 playback engine, mounted ONCE at the application shell.
  * Every track selected from YouTube is converted to MP3 on the server and
  * streamed here via a signed URL (audio/mpeg). Zero YouTube iframes or video
  * bytes are ever mounted, so YouTube captcha/sign-in prompts never appear.
+ *
+ * Loading flow for YouTube tracks:
+ *   1. Ask the server for the stream URL (this kicks/starts the shared conversion).
+ *   2. Poll /bot/mp3-status until the MP3 is `ready` or `error` — the <audio>
+ *      element is only pointed at the stream once the file exists, so requests
+ *      never hang open behind a slow conversion and failures surface instantly
+ *      with the real reason from the server.
+ *   3. Play in sync with the room clock (seek correction every ~1.2s).
  */
 let directAudioPlay: (() => Promise<void>) | null = null;
 let retryAudioFn: ((force?: boolean) => void) | null = null;
@@ -23,6 +32,10 @@ export async function resumeMusicAudio(): Promise<void> {
 export function retryMusicAudio(force = false): void {
   retryAudioFn?.(force);
 }
+
+const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+const CONVERT_POLL_MS = 900;
+const CONVERT_WAIT_MS = 15 * 60_000;
 
 export function PersistentPlayer() {
   const activeRoomId = useStore((s) => s.activeRoomId);
@@ -64,35 +77,110 @@ export function PersistentPlayer() {
     return () => clearInterval(id);
   }, [activeRoomId]);
 
-  const resolveAudio = useCallback(async (refresh: boolean) => {
+  /**
+   * Resolves playable audio for the current track. Returns true when an audio URL
+   * was loaded. For YouTube tracks this waits for the server-side MP3 conversion
+   * to finish and surfaces the server's error message when it fails.
+   */
+  const resolveAudio = useCallback(async (refresh: boolean): Promise<boolean> => {
     const st = useStore.getState();
     const roomId = st.activeRoomId;
-    const item = st.activeRoomId ? st.botByRoom[st.activeRoomId]?.currentItem : null;
+    const item = roomId ? st.botByRoom[roomId]?.currentItem : null;
+    const seq = ++audioReqSeq.current;
     if (!roomId || !item) {
       setAudioUrl(null);
-      return;
+      useStore.setState({ musicAudioLoading: false, musicAudioError: null, mp3Status: null });
+      return false;
     }
-    const seq = ++audioReqSeq.current;
+    const isCurrent = () => {
+      const s = useStore.getState();
+      const now = s.activeRoomId ? s.botByRoom[s.activeRoomId]?.currentItem : null;
+      return Boolean(now && now.id === item.id && s.activeRoomId === roomId);
+    };
     useStore.setState({ musicAudioLoading: true, musicAudioError: null });
+
+    if (item.sourceType === 'youtube') {
+      useStore.setState({ mp3Status: { videoId: item.sourceId, state: 'queued' } });
+      try {
+        // Kick off (or force-restart) the shared conversion; the returned URL is not
+        // used until the MP3 file is actually ready.
+        await getClient().getBotAudioUrl(roomId, item.id, refresh);
+      } catch (e) {
+        if (seq !== audioReqSeq.current) return false;
+        useStore.setState({
+          musicAudioLoading: false,
+          musicAudioError: e instanceof Error ? e.message : 'Could not start MP3 conversion.',
+        });
+        return false;
+      }
+      const deadline = Date.now() + CONVERT_WAIT_MS;
+      let ready = false;
+      while (seq === audioReqSeq.current && Date.now() < deadline) {
+        if (!isCurrent()) return false;
+        let s: MP3Status | null = null;
+        try {
+          s = await getClient().getMP3Status(roomId, item.id);
+        } catch { /* transient — keep polling */ }
+        if (seq !== audioReqSeq.current) return false;
+        if (s) {
+          useStore.setState({ mp3Status: s });
+          if (s.state === 'ready') { ready = true; break; }
+          if (s.state === 'error') {
+            useStore.setState({
+              musicAudioLoading: false,
+              musicAudioError: s.message || 'Could not convert this YouTube track to MP3.',
+            });
+            return false;
+          }
+        }
+        await sleep(CONVERT_POLL_MS);
+      }
+      if (seq !== audioReqSeq.current) return false;
+      if (!isCurrent()) return false;
+      if (!ready) {
+        useStore.setState({
+          musicAudioLoading: false,
+          musicAudioError: 'MP3 conversion is taking too long. Try retrying the conversion or skip this track.',
+        });
+        return false;
+      }
+    }
+
     try {
-      const res = await getClient().getBotAudioUrl(roomId, item.id, refresh);
-      if (seq !== audioReqSeq.current) return;
-      if (!res.url) throw new Error('No MP3 stream URL returned.');
+      const res = await getClient().getBotAudioUrl(roomId, item.id, false);
+      if (seq !== audioReqSeq.current) return false;
+      if (!res.url) throw new Error('No audio stream URL returned.');
+      retryCount.current = { key: `${roomId}:${item.id}`, count: 0 };
       setAudioUrl(res.url);
       setStreamEpoch((e) => e + 1);
       useStore.setState({ musicAudioLoading: false, musicAudioError: null });
+      return true;
     } catch (e) {
-      if (seq !== audioReqSeq.current) return;
+      if (seq !== audioReqSeq.current) return false;
       setAudioUrl(null);
       useStore.setState({
         musicAudioLoading: false,
-        musicAudioError: e instanceof Error ? e.message : 'Could not load MP3 audio for this track right now.',
+        musicAudioError: e instanceof Error ? e.message : 'Could not load audio for this track right now.',
       });
+      return false;
     }
   }, []);
 
   useEffect(() => {
-    retryAudioFn = (force = false) => { void resolveAudio(force); };
+    retryAudioFn = (force = false) => {
+      void (async () => {
+        const ok = await resolveAudio(force);
+        if (ok && force) {
+          const st = useStore.getState();
+          const bs = st.activeRoomId ? st.botByRoom[st.activeRoomId] : undefined;
+          // A manual retry means "play this track": resume the room if it was paused
+          // (e.g. automatically paused after the previous conversion failure).
+          if (bs?.currentItem && !bs.isPlaying) {
+            await st.controlMusic('play');
+          }
+        }
+      })();
+    };
     directAudioPlay = async () => {
       const el = audioRef.current;
       if (!el) return;
@@ -103,7 +191,7 @@ export function PersistentPlayer() {
     return () => { directAudioPlay = null; retryAudioFn = null; };
   }, [resolveAudio]);
 
-  // Resolve stream URL whenever track changes. Always audio-only MP3.
+  // Resolve audio whenever the track changes. Always audio-only MP3.
   useEffect(() => {
     const key = `${activeRoomId}:${current?.id || ''}`;
     retryCount.current = { key, count: 0 };
@@ -115,33 +203,29 @@ export function PersistentPlayer() {
       useStore.setState({ musicAudioLoading: false, musicAudioError: null, musicNeedsTap: false, mp3Status: null });
       return;
     }
+    audioReqSeq.current++;
     setAudioUrl(null);
-    useStore.setState({ mp3Status: current.sourceType === 'youtube' ? { videoId: current.sourceId, state: 'converting' } : { state: 'ready' } });
+    const el = audioRef.current;
+    if (el && !el.paused) el.pause();
+    useStore.setState({
+      mp3Status: current.sourceType === 'youtube' ? { videoId: current.sourceId, state: 'queued' } : { state: 'ready' },
+    });
     void resolveAudio(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.id, current?.sourceId, activeRoomId, resolveAudio]);
 
-  // Poll MP3 conversion status on the server (shows real 'Converting to MP3...' progress).
+  // If playback is resumed on the same track while we have no audio loaded (e.g. the
+  // room was paused after a failed conversion and someone pressed Play), re-resolve it.
+  const prevPlayingRef = useRef(false);
   useEffect(() => {
-    if (!activeRoomId || !current || current.sourceType !== 'youtube') return;
-    let alive = true;
-    const itemId = current.id;
-    const poll = async () => {
-      try {
-        const st = await getClient().getMP3Status(activeRoomId, itemId);
-        if (!alive) return;
-        const prev = useStore.getState().mp3Status;
-        useStore.setState({ mp3Status: st });
-        // If conversion just finished after an earlier stream error, auto-recover playback.
-        if (st.state === 'ready' && prev && (prev.state === 'error' || prev.state === 'converting') && useStore.getState().musicAudioError) {
-          void resolveAudio(false);
-        }
-      } catch { /* transient */ }
-    };
-    void poll();
-    const id = window.setInterval(() => void poll(), 3000);
-    return () => { alive = false; clearInterval(id); };
-  }, [activeRoomId, current?.id, current?.sourceType, current?.sourceId, resolveAudio]);
+    const playing = Boolean(botState?.isPlaying);
+    const wasPlaying = prevPlayingRef.current;
+    prevPlayingRef.current = playing;
+    if (!playing || wasPlaying || !activeRoomId || !current) return;
+    const st = useStore.getState();
+    if (st.musicAudioLoading || audioUrl) return;
+    void resolveAudio(false);
+  }, [botState?.isPlaying, activeRoomId, current, audioUrl, resolveAudio]);
 
   // Pre-warm the next queued track's MP3 on the server so 'Next' is instant.
   useEffect(() => {
@@ -158,6 +242,13 @@ export function PersistentPlayer() {
     try { el.volume = Math.max(0, Math.min(1, vol)); } catch { /* ignore */ }
   }, [anySpeaking]);
 
+  const expectedSeconds = useCallback(() => {
+    const st = useStore.getState();
+    const bs = st.activeRoomId ? st.botByRoom[st.activeRoomId] : undefined;
+    if (!bs) return 0;
+    return ((bs.positionMs || 0) + (bs.isPlaying ? Date.now() - receivedAt.current : 0)) / 1000;
+  }, []);
+
   // Keep <audio> synced to shared room playback clock, volume and ducking.
   useEffect(() => {
     const el = audioRef.current;
@@ -173,7 +264,7 @@ export function PersistentPlayer() {
       const bs = st.activeRoomId ? st.botByRoom[st.activeRoomId] : undefined;
       applyAudioVolume(el);
       if (!bs?.currentItem) { if (!el.paused) el.pause(); return; }
-      const exp = ((bs.positionMs || 0) + (bs.isPlaying ? Date.now() - receivedAt.current : 0)) / 1000;
+      const exp = expectedSeconds();
       try {
         if (Number.isFinite(exp) && el.readyState >= 1 && Math.abs(el.currentTime - exp) > 2.2) {
           el.currentTime = Math.max(0, exp);
@@ -186,9 +277,9 @@ export function PersistentPlayer() {
       }
     };
 
-    const expInit = ((botState?.positionMs || 0) + (botState?.isPlaying ? Date.now() - receivedAt.current : 0)) / 1000;
+    const expInit = expectedSeconds();
     try {
-      if (Number.isFinite(expInit) && (Math.abs(el.currentTime - expInit) > 2.2 || !botState?.isPlaying)) {
+      if (Number.isFinite(expInit) && (Math.abs(el.currentTime - expInit) > 1 || !botState?.isPlaying)) {
         el.currentTime = Math.max(0, expInit);
       }
     } catch { /* ignore */ }
@@ -198,24 +289,36 @@ export function PersistentPlayer() {
 
     const id = window.setInterval(tick, 1200);
     return () => clearInterval(id);
-  }, [audioUrl, streamEpoch, botState?.positionMs, botState?.isPlaying, botState?.updatedAt, watchVolume, watchMuted, anySpeaking, musicDucking, musicDuckLevel, outputDeviceId, applyAudioVolume]);
+  }, [audioUrl, streamEpoch, botState?.positionMs, botState?.isPlaying, botState?.updatedAt, watchVolume, watchMuted, anySpeaking, musicDucking, musicDuckLevel, outputDeviceId, applyAudioVolume, expectedSeconds]);
 
-  // Autoplay unlock on first user gesture.
+  // Autoplay unlock: any user gesture anywhere in the app unlocks playback so a
+  // room member who clicked earlier hears music started by someone else right away.
   const musicNeedsTap = useStore((s) => s.musicNeedsTap);
   useEffect(() => {
-    if (!musicNeedsTap) return;
     const unlock = () => {
       const el = audioRef.current;
       if (!el || !audioUrl) return;
-      void setSinkIdSafe(el, useStore.getState().outputDeviceId);
+      const st = useStore.getState();
+      const bs = st.activeRoomId ? st.botByRoom[st.activeRoomId] : undefined;
+      if (!bs?.isPlaying) return;
+      void setSinkIdSafe(el, st.outputDeviceId);
       void el.play().then(() => useStore.setState({ musicNeedsTap: false })).catch(() => {});
     };
-    window.addEventListener('pointerdown', unlock);
-    window.addEventListener('keydown', unlock);
-    return () => { window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock); };
-  }, [musicNeedsTap, audioUrl]);
+    window.addEventListener('pointerdown', unlock, true);
+    window.addEventListener('keydown', unlock, true);
+    return () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+    };
+  }, [audioUrl]);
 
-  const src = audioUrl ? `${audioUrl}${audioUrl.includes('?') ? '&' : '?'}r=${streamEpoch}` : undefined;
+  // Cache-buster only for our own signed stream endpoint; blob: and third-party media
+  // URLs must stay untouched (adding a query string breaks them).
+  const src = audioUrl
+    ? (audioUrl.includes('/bot/audio-stream')
+      ? `${audioUrl}${audioUrl.includes('?') ? '&' : '?'}r=${streamEpoch}`
+      : audioUrl)
+    : undefined;
 
   return (
     <audio
@@ -228,6 +331,13 @@ export function PersistentPlayer() {
       onLoadedMetadata={(e) => {
         const el = e.currentTarget;
         void setSinkIdSafe(el, useStore.getState().outputDeviceId);
+        // Jump straight to the live room position when the stream becomes seekable.
+        const exp = expectedSeconds();
+        try {
+          if (Number.isFinite(exp) && exp > 0 && Math.abs(el.currentTime - exp) > 1) {
+            el.currentTime = Math.min(Math.max(0, exp), Number.isFinite(el.duration) && el.duration > 0 ? Math.max(0, el.duration - 0.25) : exp);
+          }
+        } catch { /* ignore */ }
         // Fill in exact MP3 duration from decoded metadata when search API didn't provide it.
         const st = useStore.getState();
         const rid = st.activeRoomId;
@@ -258,7 +368,7 @@ export function PersistentPlayer() {
         }
         if (retryCount.current.count < 1) {
           retryCount.current.count += 1;
-          window.setTimeout(() => { void resolveAudio(false); }, 1500);
+          window.setTimeout(() => { void resolveAudio(false); }, 1200);
         } else {
           useStore.setState({ musicAudioError: 'The MP3 stream could not be played right now. Retry conversion or skip to the next track.' });
         }

@@ -85,13 +85,14 @@ func (h *Handler) PostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Body          string `json:"body"`
-		AttachmentURL string `json:"attachmentUrl"`
+		Body          string          `json:"body"`
+		AttachmentURL string          `json:"attachmentUrl"`
+		Attachment    *chat.Attachment `json:"attachment"`
 	}
 	if !middleware.DecodeJSON(w, r, &req, 32<<10) {
 		return
 	}
-	m, err := h.chat.CreateDM(r.Context(), id, uid, req.Body, req.AttachmentURL)
+	m, err := h.chat.CreateDM(r.Context(), id, uid, req.Body, req.Attachment, req.AttachmentURL)
 	if err != nil {
 		apperror.WriteError(w, r, err)
 		return

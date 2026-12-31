@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Switch, Badge } from '@/components/ui/switch';
 import { Avatar } from '@/components/ui/avatar';
+import { Tip } from '@/components/ui/tooltip';
 import { isWails } from '@/services/http-client';
 import { getClient } from '@/services/runtime';
 import { canChangeTargetRole, canKickTarget, canManageRolesOnServer, canManageServer, effectiveServerRole } from '@/services/server-permissions';
@@ -149,15 +150,16 @@ export function ServerSettingsModal() {
             <Badge tone={m.role === 'admin' ? 'accent' : 'neutral'}>{m.role === 'admin' ? 'Admin' : 'Member'}</Badge>
           )}
           {kickable && (
-            <button
-              onClick={() => void onKick(m)}
-              disabled={busyRow === m.userId}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-danger/10 hover:text-danger"
-              title={`Remove ${m.displayName} from server`}
-              aria-label={`Remove ${m.displayName}`}
-            >
-              {busyRow === m.userId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserMinus className="h-3.5 w-3.5" />}
-            </button>
+            <Tip content={`Remove ${m.displayName} from server`} wrapTrigger={busyRow === m.userId}>
+              <button
+                onClick={() => void onKick(m)}
+                disabled={busyRow === m.userId}
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-danger/10 hover:text-danger"
+                aria-label={`Remove ${m.displayName}`}
+              >
+                {busyRow === m.userId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserMinus className="h-3.5 w-3.5" />}
+              </button>
+            </Tip>
           )}
         </div>
       </div>
@@ -195,12 +197,14 @@ export function ServerSettingsModal() {
 
           <div className="mt-6 space-y-2 rounded-xl bg-white/[0.025] p-3 text-[11px] text-muted">
             <p><span className="text-ink">Your role:</span> {myRole === 'admin' ? 'Admin' : myRole === 'member' ? 'Member' : 'Visitor'}</p>
-            <div className="flex items-center justify-between pt-1">
-              <span>Invite</span>
-              {server.inviteCode ? (
-                <button onClick={() => copyInvite(server.inviteCode)} className="flex items-center gap-1 font-mono text-[11px] text-accent hover:underline"><Copy className="h-3 w-3" /> {server.inviteCode}</button>
-              ) : <Lock className="h-3 w-3" />}
-            </div>
+            {server.inviteCode && (
+              <div className="flex items-center justify-between pt-1">
+                <span>Invite code</span>
+                <Tip content={`Copy invite code ${server.inviteCode}`}>
+                  <button onClick={() => copyInvite(server.inviteCode)} className="flex items-center gap-1 font-mono text-[11px] text-accent hover:underline"><Copy className="h-3 w-3" /> {server.inviteCode}</button>
+                </Tip>
+              </div>
+            )}
           </div>
         </div>
       </aside>
@@ -210,7 +214,7 @@ export function ServerSettingsModal() {
           <div className="mb-7 flex items-start justify-between gap-4">
             <div>
               <h2 className="text-xl font-bold tracking-tight text-ink">{tab === 'overview' ? 'Server Overview' : 'Roles & Members'}</h2>
-              <p className="mt-1 text-xs text-muted">{tab === 'overview' ? 'Manage server identity, visibility and invite code.' : 'Admin and Member roles for this server.'}</p>
+              {tab === 'overview' && <p className="mt-1 text-xs text-muted">Name, icon and who can find this server.</p>}
             </div>
             <button onClick={close} className="group flex flex-col items-center gap-1 text-muted hover:text-ink" aria-label="Close server settings" data-testid="close-server-settings-button">
               <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.03] group-hover:border-accent/50"><X className="h-5 w-5" /></span>
@@ -223,7 +227,7 @@ export function ServerSettingsModal() {
               <section className="rounded-2xl border border-white/[0.07] bg-[#121412] p-5">
                 <h3 className="text-sm font-semibold text-ink">Server profile</h3>
                 {!canEdit && (
-                  <p className="mt-2 rounded-lg bg-amber-400/10 px-3 py-2 text-xs text-amber-200">Only server admins (or the superuser) can edit these settings. Your role: {myRole === 'member' ? 'Member' : 'Visitor'}.</p>
+                  <p className="mt-2 rounded-lg bg-white/[0.04] px-3 py-2 text-xs text-muted">Only server admins can edit these settings.</p>
                 )}
                 <form onSubmit={(e) => void saveOverview(e)} className="mt-4 space-y-3.5">
                   <div>
@@ -239,44 +243,24 @@ export function ServerSettingsModal() {
                     <Input value={iconUrl} onChange={(e) => setIconUrl(e.target.value)} disabled={!canEdit} placeholder="https://..." />
                   </div>
                   <div className="flex items-center justify-between rounded-xl bg-white/[0.03] px-4 py-3">
-                    <span className="flex items-center gap-2 text-xs text-ink">{isPublic ? <Globe className="h-4 w-4 text-accent" /> : <Lock className="h-4 w-4 text-accent" />} Public server (discoverable without invite)</span>
+                    <Tip content={isPublic ? 'Listed in server discovery; anyone can join.' : 'Hidden from discovery; members need an invite code.'}>
+                      <span className="flex cursor-help items-center gap-2 text-xs text-ink">{isPublic ? <Globe className="h-4 w-4 text-accent" /> : <Lock className="h-4 w-4 text-accent" />} Public server</span>
+                    </Tip>
                     <Switch checked={isPublic} onCheckedChange={setIsPublic} disabled={!canEdit} aria-label="Public server" />
                   </div>
                   {canEdit && <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save changes'}</Button>}
                 </form>
               </section>
-
-              {server.inviteCode && (
-                <section className="rounded-2xl border border-white/[0.07] bg-[#121412] p-5">
-                  <h3 className="text-sm font-semibold text-ink">Invite code</h3>
-                  <p className="mt-1 text-xs text-muted">Share this code so friends can join {server.name}.</p>
-                  <button onClick={() => copyInvite(server.inviteCode)} className="mt-3 flex items-center gap-2 rounded-xl border border-accent/30 bg-accent/10 px-4 py-2.5 font-mono text-sm text-accent hover:bg-accent/15">
-                    {server.inviteCode} <Copy className="h-4 w-4" />
-                  </button>
-                </section>
-              )}
             </div>
           )}
 
           {tab === 'roles' && (
             <div className="space-y-5" data-testid="server-roles-tab">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="rounded-2xl border border-accent/25 bg-accent/[0.06] p-4">
-                  <p className="flex items-center gap-2 text-xs font-semibold text-accent"><Shield className="h-4 w-4" /> Admin <span className="ml-auto text-muted">({admins.length})</span></p>
-                  <p className="mt-2 text-[11px] leading-relaxed text-muted">Manage roles, server settings and planets, and remove members. Server creator is always Admin.</p>
-                </div>
-                <div className="rounded-2xl border border-white/[0.07] bg-[#121412] p-4">
-                  <p className="flex items-center gap-2 text-xs font-semibold text-ink"><Users className="h-4 w-4 text-muted" /> Member <span className="ml-auto text-muted">({members.length})</span></p>
-                  <p className="mt-2 text-[11px] leading-relaxed text-muted">Default role for everyone who joins. Can join rooms, chat, and play music together.</p>
-                </div>
-              </div>
-
               {canRoles && (
                 <section className="rounded-2xl border border-white/[0.07] bg-[#121412] p-5">
-                  <h3 className="flex items-center gap-2 text-sm font-semibold text-ink"><UserPlus className="h-4 w-4 text-accent" /> Give a role</h3>
-                  <p className="mt-1 text-xs text-muted">
-                    {me?.isSuperuser ? 'Superuser mode: you can assign Admin or Member to any registered user, even non-members.' : 'Promote a member to Admin or move someone back to Member.'}
-                  </p>
+                  <Tip content={me?.isSuperuser ? 'Superusers can assign a role to any registered account, even non-members.' : 'Change a member’s role by username or user ID.'}>
+                    <h3 className="flex cursor-help items-center gap-2 text-sm font-semibold text-ink"><UserPlus className="h-4 w-4 text-accent" /> Set role by username</h3>
+                  </Tip>
                   <form onSubmit={(e) => void onGrant(e)} className="mt-3 flex flex-col gap-2 sm:flex-row">
                     <Input value={grantName} onChange={(e) => setGrantName(e.target.value)} placeholder="Username or user ID" className="flex-1" required data-testid="server-grant-username" />
                     <select value={grantRole} onChange={(e) => setGrantRole(e.target.value as 'admin' | 'member')} className="h-10 rounded-xl border border-white/[0.09] bg-bg px-3 text-xs text-ink">
@@ -296,11 +280,15 @@ export function ServerSettingsModal() {
 
                 <div className="space-y-5">
                   <div>
-                    <p className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Admin — {admins.filter(match).length}</p>
+                    <Tip content="Can manage server settings and planets, change member roles, and remove members.">
+                      <p className="mb-2 inline-block cursor-help px-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Admin — {admins.filter(match).length}</p>
+                    </Tip>
                     <div className="space-y-1.5">{admins.filter(match).map(renderRow)}</div>
                   </div>
                   <div>
-                    <p className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Member — {members.filter(match).length}</p>
+                    <Tip content="Standard role: can join rooms, chat, and play music.">
+                      <p className="mb-2 inline-block cursor-help px-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Member — {members.filter(match).length}</p>
+                    </Tip>
                     <div className="space-y-1.5">{members.filter(match).map(renderRow)}</div>
                   </div>
                   {!items.length && !loading && <p className="py-4 text-center text-xs text-muted">No permanent members listed yet. Invite people with the server code.</p>}

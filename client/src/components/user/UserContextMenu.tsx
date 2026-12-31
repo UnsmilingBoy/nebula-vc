@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Volume2, VolumeX, MessageCircle, UserPlus, UserMinus, User, Copy, Hash, Orbit, Check, RotateCcw, Shield, ShieldCheck } from 'lucide-react';
+import { Volume2, VolumeX, MessageCircle, UserPlus, UserMinus, User, Copy, Hash, Orbit, Shield, ShieldCheck, RotateCcw } from 'lucide-react';
 import { canChangeTargetRole, canManageRolesOnServer } from '@/services/server-permissions';
 import { useStore } from '@/store/useStore';
 import { getClient } from '@/services/runtime';
 import { Avatar } from '@/components/ui/avatar';
+import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import type { User as ModelUser } from '@/types/models';
 
@@ -58,13 +59,12 @@ function ContextMenuCard({ menu }: { menu: ActiveMenu }) {
   const openProfile = useStore((s) => s.openProfile);
   const joinRoom = useStore((s) => s.joinRoom);
   const showToast = useStore((s) => s.showToast);
-  const activeServerId = useStore((s) => s.activeServerId);
   const activeServer = useStore((s) => s.servers.find((sv) => sv.id === s.activeServerId));
   const targetMember = useStore((s) => s.members.find((m) => m.userId === menu.user.userId));
   const setMemberRole = useStore((s) => s.setMemberRole);
   const assignRole = useStore((s) => s.assignRole);
   const canRolesHere = activeServer ? canManageRolesOnServer(activeServer, me) : false;
-  const canEditTarget = activeServer && targetMember ? canChangeTargetRole(activeServer, me, targetMember) : false;
+  const canEditTarget = Boolean(activeServer && targetMember && canChangeTargetRole(activeServer, me, targetMember));
 
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: menu.x, y: menu.y });
@@ -73,6 +73,7 @@ function ContextMenuCard({ menu }: { menu: ActiveMenu }) {
   const volume = prefs?.volume ?? 1;
   const muted = Boolean(prefs?.muted);
   const zoneRoom = menu.user.roomId ? rooms.find((r) => r.id === menu.user.roomId) : undefined;
+  const showRoleActions = Boolean(!isSelf && activeServer && !menu.user.isGuest && !targetMember?.isOwner && (canEditTarget || (canRolesHere && me?.isSuperuser)));
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -133,7 +134,7 @@ function ContextMenuCard({ menu }: { menu: ActiveMenu }) {
       exit={{ opacity: 0, scale: 0.97, y: -4 }}
       transition={{ duration: 0.14, ease: 'easeOut' }}
       style={{ left: pos.x, top: pos.y }}
-      className="glass fixed z-[95] w-[272px] rounded-2xl border border-white/10 bg-[#151815]/95 p-1.5 text-ink shadow-[0_20px_60px_rgba(0,0,0,0.6)] backdrop-blur-2xl"
+      className="glass fixed z-[95] w-[268px] rounded-2xl border border-white/10 bg-[#151815]/95 p-1.5 text-ink shadow-[0_20px_60px_rgba(0,0,0,0.6)] backdrop-blur-2xl"
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
       role="menu"
       aria-label={`Options for ${menu.user.displayName}`}
@@ -145,10 +146,11 @@ function ContextMenuCard({ menu }: { menu: ActiveMenu }) {
           <p className="truncate text-xs font-semibold text-ink">{menu.user.displayName}</p>
           <p className="truncate text-[11px] text-muted">@{menu.user.username}</p>
           <div className="mt-1 flex flex-wrap gap-1">
+            {targetMember?.isOwner && <span className="rounded bg-white/[0.08] px-1.5 py-0.5 text-[9px] font-medium text-ink">Creator</span>}
             {isFriend && <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-medium text-accent">Friend</span>}
             {menu.user.isGuest && <span className="rounded bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-200">Guest</span>}
             {targetMember?.role === 'admin' && !targetMember.isOwner && <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-medium text-accent">Admin</span>}
-            {targetMember && targetMember.role !== 'admin' && <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[9px] text-muted">Member</span>}
+            {targetMember && targetMember.role !== 'admin' && !targetMember.isOwner && <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[9px] text-muted">Member</span>}
             {muted && !isSelf && <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[9px] font-medium text-danger">Muted locally</span>}
           </div>
         </div>
@@ -159,13 +161,22 @@ function ContextMenuCard({ menu }: { menu: ActiveMenu }) {
           <div className="mx-1 my-1.5 h-px bg-white/[0.06]" />
           <div className="rounded-xl bg-white/[0.025] p-2">
             <div className="flex items-center justify-between px-0.5 pb-1.5 text-[10px] font-medium text-muted">
-              <span>User volume (only for you)</span>
-              <span className={cn('tabular-nums', volume !== 1 && 'text-accent font-semibold')}>{Math.round(volume * 100)}%</span>
+              <Tip content="Only changes what you hear on this device.">
+                <span className="cursor-help">Volume</span>
+              </Tip>
+              <span className={cn('tabular-nums', volume !== 1 && 'font-semibold text-accent')}>{Math.round(volume * 100)}%</span>
             </div>
             <div className="flex items-center gap-2">
-              <button onClick={() => setUserVolume(menu.user.userId, 1)} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-white/5 hover:text-ink" title="Reset to 100%" aria-label="Reset user volume">
-                {volume > 0 ? <Volume2 className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
-              </button>
+              <Tip content={volume === 1 ? 'Volume is at 100%' : 'Reset volume to 100%'} wrapTrigger>
+                <button
+                  onClick={() => setUserVolume(menu.user.userId, 1)}
+                  disabled={Math.abs(volume - 1) < 0.001}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-white/5 hover:text-ink disabled:opacity-40"
+                  aria-label="Reset user volume"
+                >
+                  {volume === 1 ? <Volume2 className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                </button>
+              </Tip>
               <input
                 type="range" min={0} max={2} step={0.05} value={volume}
                 onChange={(e) => setUserVolume(menu.user.userId, Number(e.target.value))}
@@ -173,17 +184,13 @@ function ContextMenuCard({ menu }: { menu: ActiveMenu }) {
                 aria-label={`Volume for ${menu.user.displayName}`}
                 data-testid="user-volume-slider"
               />
-              <button onClick={() => toggleUserMute(menu.user.userId)} className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors', muted ? 'bg-danger/20 text-danger' : 'text-muted hover:bg-white/5 hover:text-ink')} title={muted ? 'Unmute locally' : 'Mute locally'} aria-label={muted ? 'Unmute locally' : 'Mute locally'}>
-                <VolumeX className="h-3.5 w-3.5" />
-              </button>
             </div>
             <button
               onClick={() => toggleUserMute(menu.user.userId)}
               className={cn('mt-1.5 flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs font-medium transition-colors', muted ? 'bg-danger/12 text-danger hover:bg-danger/20' : 'text-ink/90 hover:bg-white/[0.06]')}
               data-testid="user-mute-toggle"
             >
-              <span>{muted ? 'Unmute for me' : 'Mute locally for me'}</span>
-              {muted && <Check className="h-3.5 w-3.5" />}
+              <span className="flex items-center gap-1.5"><VolumeX className="h-3.5 w-3.5" /> {muted ? 'Unmute locally' : 'Mute locally'}</span>
             </button>
           </div>
 
@@ -195,41 +202,30 @@ function ContextMenuCard({ menu }: { menu: ActiveMenu }) {
               <MenuItem icon={UserPlus} label="Add friend" accent onClick={() => { closeUserMenu(); void addFriend(menu.user.userId); }} testId="user-menu-add-friend" />
             )}
             {zoneRoom && zoneRoom.id !== useStore.getState().activeRoomId && (
-              <MenuItem icon={Orbit} label={`Go to ${zoneRoom.parentId ? `${zoneRoom.name} moon` : zoneRoom.name}`} onClick={() => { closeUserMenu(); void joinRoom(zoneRoom.id); }} />
+              <MenuItem icon={Orbit} label={`Go to ${zoneRoom.parentId ? `${zoneRoom.name}` : `${zoneRoom.name} surface`}`} onClick={() => { closeUserMenu(); void joinRoom(zoneRoom.id); }} />
             )}
             <MenuItem icon={User} label="View profile" onClick={openProfileView} />
           </div>
 
-          {activeServer && (
+          {activeServer && (showRoleActions || (canRolesHere && !menu.user.isGuest)) && (
             <>
               <div className="mx-1 my-1.5 h-px bg-white/[0.06]" />
-              <div className="px-1 pb-1">
-                <p className="flex items-center gap-1.5 px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
-                  <Shield className="h-3 w-3 text-accent" /> Server role on {activeServer.name}
-                </p>
-                {menu.user.isGuest ? (
-                  <p className="px-2 pb-1.5 text-[11px] text-muted">Guests cannot hold server roles.</p>
-                ) : canEditTarget && targetMember ? (
-                  <div className="space-y-0.5">
-                    {targetMember.role !== 'admin' ? (
-                      <MenuItem icon={ShieldCheck} accent label="Promote to Admin" testId="user-menu-make-admin" onClick={() => { closeUserMenu(); void setMemberRole(activeServer.id, menu.user.userId, 'admin'); }} />
-                    ) : (
-                      <MenuItem icon={Shield} label="Demote to Member" testId="user-menu-make-member" onClick={() => { closeUserMenu(); void setMemberRole(activeServer.id, menu.user.userId, 'member'); }} />
-                    )}
-                  </div>
-                ) : targetMember && (targetMember.isOwner || targetMember.userId === activeServer.ownerId) ? (
-                  <p className="px-2 pb-1.5 text-[11px] text-muted">Server creator is always an Admin.</p>
-                ) : canRolesHere && me?.isSuperuser ? (
-                  <div className="space-y-0.5">
+              <div className="space-y-0.5 px-1 pb-1 pt-1">
+                {targetMember && targetMember.role !== 'admin' && canEditTarget && (
+                  <MenuItem icon={ShieldCheck} accent label="Promote to Admin" testId="user-menu-make-admin" onClick={() => { closeUserMenu(); void setMemberRole(activeServer.id, menu.user.userId, 'admin'); }} />
+                )}
+                {targetMember?.role === 'admin' && canEditTarget && (
+                  <MenuItem icon={Shield} label="Demote to Member" testId="user-menu-make-member" onClick={() => { closeUserMenu(); void setMemberRole(activeServer.id, menu.user.userId, 'member'); }} />
+                )}
+                {!targetMember && canRolesHere && me?.isSuperuser && (
+                  <>
                     <MenuItem icon={ShieldCheck} accent label="Give Admin on this server" testId="user-menu-grant-admin" onClick={() => { closeUserMenu(); void assignRole(activeServer.id, menu.user.username, 'admin'); }} />
                     <MenuItem icon={Shield} label="Give Member on this server" testId="user-menu-grant-member" onClick={() => { closeUserMenu(); void assignRole(activeServer.id, menu.user.username, 'member'); }} />
-                  </div>
-                ) : !targetMember ? (
-                  <p className="px-2 pb-1.5 text-[11px] text-muted">Not a permanent member of this server.</p>
-                ) : (
-                  <p className="px-2 pb-1.5 text-[11px] text-muted">Only admins or the superuser can change roles.</p>
+                  </>
                 )}
-                <MenuItem icon={Shield} label="Open server roles page" onClick={() => { closeUserMenu(); useStore.getState().openServerSettings('roles'); }} testId="user-menu-open-roles" />
+                {canRolesHere && (
+                  <MenuItem icon={Shield} label="Server roles page" onClick={() => { closeUserMenu(); useStore.getState().openServerSettings('roles'); }} testId="user-menu-open-roles" />
+                )}
               </div>
             </>
           )}

@@ -7,15 +7,18 @@ import { DMView } from '@/components/room/DMView';
 import { RightPanel } from '@/components/layout/RightPanel';
 import { TitleBar } from '@/components/layout/TitleBar';
 import { VoiceDock } from '@/components/room/VoiceDock';
+import { VideoStage } from '@/components/room/VideoStage';
+import { ScreenShareModal } from '@/components/room/ScreenShareModal';
 import { AuthModal } from '@/components/modals/AuthModal';
 import { ServerHubModal } from '@/components/modals/ServerHubModal';
 import { ProfileModal } from '@/components/modals/ProfileModal';
 import { SettingsModal } from '@/components/settings/SettingsModal';
 import { ServerSettingsModal } from '@/components/settings/ServerSettingsModal';
 import { RoomModal, MembersModal, StartDMModal } from '@/components/modals/RoomModals';
-import { PersistentPlayer } from '@/components/music/PersistentPlayer';
+import { PersistentPlayer, resumeMusicAudio } from '@/components/music/PersistentPlayer';
 import { NowPlayingWidget } from '@/components/music/NowPlayingWidget';
 import { UserContextMenuHost } from '@/components/user/UserContextMenu';
+import { ChatLightbox } from '@/components/chat/ChatLightbox';
 import { getClient } from '@/services/runtime';
 import { ConnectionGate } from '@/components/ConnectionGate';
 
@@ -65,6 +68,8 @@ export default function App() {
         const playing = st.botByRoom[st.activeRoomId]?.isPlaying;
         if (st.botByRoom[st.activeRoomId]?.currentItem) {
           e.preventDefault();
+          // keydown is a user gesture — unlock the <audio> element before toggling.
+          if (!playing) void resumeMusicAudio();
           void st.controlMusic(playing ? 'pause' : 'play');
         }
       } else if (e.code === hk.toggleMusic && !e.repeat) {
@@ -147,6 +152,7 @@ export default function App() {
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="relative min-h-0 flex-1">
             {viewMode === 'dm' ? <DMView /> : <SolarMap />}
+            <VideoStage />
           </div>
           <VoiceDock />
         </div>
@@ -164,6 +170,8 @@ export default function App() {
       <StartDMModal />
 
       <UserContextMenuHost />
+      <ChatLightbox />
+      <ScreenShareModal />
       <ToastHost />
     </div>
   );
@@ -172,6 +180,7 @@ export default function App() {
 function ToastHost() {
   const toast = useStore((s) => s.toast);
   const reduceEffects = useStore((s) => s.reduceEffects);
+  const stageOpen = useStore((s) => s.stageOpen);
   return (
     <AnimatePresence>
       {toast && (
@@ -183,11 +192,23 @@ function ToastHost() {
           transition={{ duration: reduceEffects ? 0 : 0.2 }}
           role="status"
           aria-live="polite"
-          className={`fixed bottom-24 left-1/2 z-[120] flex max-w-[min(520px,90vw)] -translate-x-1/2 items-center gap-2 rounded-panel border px-4 py-2.5 text-xs shadow-float backdrop-blur-xl ${
+          className={`fixed z-[120] flex max-w-[min(520px,90vw)] items-center gap-2 rounded-panel border px-4 py-2.5 text-xs shadow-float backdrop-blur-xl ${stageOpen ? 'right-4 top-16' : 'bottom-24 left-1/2 -translate-x-1/2'} ${
             toast.tone === 'error' ? 'border-danger/35 bg-danger/20 text-ink' : toast.tone === 'success' ? 'border-accent/40 bg-accent/15 text-ink' : 'border-white/[0.07] bg-surface/95 text-ink'
           }`}
         >
           <span className="leading-relaxed">{toast.message}</span>
+          {toast.actionLabel && toast.actionUserId && (
+            <button
+              onClick={() => {
+                void useStore.getState().watchStream(toast.actionUserId!, toast.actionRoomId);
+                useStore.setState({ toast: null });
+              }}
+              className="ml-1 shrink-0 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-on-accent hover:bg-accent/90"
+              data-testid="toast-watch-stream-button"
+            >
+              {toast.actionLabel}
+            </button>
+          )}
         </motion.div>
       )}
     </AnimatePresence>
