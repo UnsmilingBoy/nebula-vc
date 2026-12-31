@@ -82,6 +82,21 @@ services:
       redis:
         condition: service_healthy
 
+  # Named volumes may have been created by an older image running as uid 10001. The hardened
+  # server container drops CAP_DAC_OVERRIDE (cap_drop: ALL), so root cannot mkdir/write inside
+  # root-unowned 0755 dirs unless ownership is reset to root once beforehand.
+  storage-init:
+    image: debian:12-slim
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - chown -R 0:0 /data/uploads /data/mp3 && mkdir -p /data/uploads/chat /data/uploads/emotes /data/mp3/tmp
+    volumes:
+      - uploads:/data/uploads
+      - mp3data:/data/mp3
+    networks: []
+
   server:
     image: debian:12-slim
     restart: unless-stopped
@@ -117,6 +132,8 @@ services:
       SUPERUSER_USERNAMES: ${SUPERUSER_USERNAMES:-}
       PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       YT_DLP_EXTRA_ARGS: ${YT_DLP_EXTRA_ARGS:-}
+      YT_PROXY: ${YT_PROXY:-}
+      YT_COOKIES_FILE: ${YT_COOKIES_FILE:-}
       PIPED_API_URLS: ${PIPED_API_URLS:-}
       SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
       SSL_CERT_DIR: /etc/ssl/certs
@@ -143,6 +160,8 @@ services:
         condition: service_healthy
       livekit:
         condition: service_started
+      storage-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "/usr/local/bin/nebula-api", "healthcheck"]
       interval: 30s

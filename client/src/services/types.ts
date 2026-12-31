@@ -18,6 +18,89 @@ import type {
   VoiceTokenResponse,
 } from '@/types/models';
 
+export interface YouTubeProxyStatus {
+  configured: boolean;
+  source: 'saved' | 'env' | '';
+  proxy?: string;
+  updatedAt?: number;
+}
+
+export interface AdminSystemInfo {
+  uptimeSeconds: number;
+  now: string;
+  goVersion: string;
+  numCpu: number;
+  goroutines: number;
+  memoryAllocMb: number;
+  memorySysMb: number;
+}
+
+export interface AdminCounts {
+  usersTotal: number;
+  usersRegistered: number;
+  usersGuests: number;
+  superusers: number;
+  usersOnline: number;
+  servers: number;
+  rooms: number;
+  activeRooms: number;
+  messages: number;
+  botItems: number;
+}
+
+export interface AdminHealth {
+  databaseOk: boolean;
+  databaseLatencyMs: number;
+  redisOk: boolean;
+  redisLatencyMs: number;
+}
+
+export interface AdminMusicInfo {
+  cachedFiles: number;
+  cacheBytes: number;
+  maxBytes: number;
+  jobsRunning: number;
+  proxy: { configured: boolean; source: string; proxy?: string };
+}
+
+export interface AdminOverview {
+  system: AdminSystemInfo;
+  counts: AdminCounts;
+  health: AdminHealth;
+  music: AdminMusicInfo;
+}
+
+export interface AdminLogEntry {
+  time: string;
+  level: string;
+  msg: string;
+  attrs?: Record<string, string>;
+}
+
+export interface AdminLogsResult {
+  items: AdminLogEntry[];
+  bufferSize: number;
+  capacity: number;
+}
+
+export interface AdminServerInfo {
+  id: string;
+  name: string;
+  isPublic: boolean;
+  inviteCode: string;
+  ownerUsername: string;
+  ownerDisplayName: string;
+  memberCount: number;
+  roomCount: number;
+  createdAt: string;
+}
+
+export interface AdminCacheClearResult {
+  filesRemoved: number;
+  bytesFreed: number;
+  music: AdminMusicInfo;
+}
+
 export type BotControlAction = 'play' | 'pause' | 'seek' | 'next' | 'ended' | 'remove' | 'clear' | 'play_item' | 'repeat' | 'shuffle';
 export type BotControlOpts = { positionMs?: number; itemId?: string; repeatMode?: 'off' | 'all' | 'one'; shuffle?: boolean };
 
@@ -70,6 +153,13 @@ export interface NebulaClient {
   setSuperuser(req: { userId?: string; usernameOrId?: string; isSuperuser: boolean }): Promise<User>;
   listSuperusers(): Promise<User[]>;
   listAllServers(): Promise<Server[]>;
+  getYouTubeProxy(): Promise<YouTubeProxyStatus>;
+  saveYouTubeProxy(proxy: string): Promise<YouTubeProxyStatus>;
+  deleteYouTubeProxy(): Promise<YouTubeProxyStatus>;
+  getAdminOverview(): Promise<AdminOverview>;
+  getAdminLogs(opts?: { limit?: number; level?: string; q?: string }): Promise<AdminLogsResult>;
+  getAdminServersOverview(): Promise<AdminServerInfo[]>;
+  clearMP3Cache(): Promise<AdminCacheClearResult>;
 
   listRooms(serverId: string): Promise<Room[]>;
   createRoom(serverId: string, name: string, topic: string, moonNames?: string[]): Promise<Room>;

@@ -761,7 +761,10 @@ func (s *Service) runYTDLP(parentCtx context.Context, timeout time.Duration, arg
 			return nil, parentCtx.Err()
 		}
 	}
-	fullArgs := append([]string{"--no-warnings", "--socket-timeout", "12", "--force-ipv4"}, args...)
+	baseArgs := []string{"--no-warnings", "--socket-timeout", "12", "--force-ipv4"}
+	baseArgs = append(baseArgs, s.cookiesArgs()...)
+	baseArgs = append(baseArgs, s.proxyArgs()...)
+	fullArgs := append(baseArgs, args...)
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	ytPath := findBinary("YT_DLP_PATH", "yt-dlp")

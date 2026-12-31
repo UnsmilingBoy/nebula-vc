@@ -14,7 +14,7 @@ import { Tip, TipLines } from '@/components/ui/tooltip';
 import {
   cameraStreamKey, screenStreamKey, type StreamViewQuality,
 } from '@/services/screen-share';
-import { cn } from '@/lib/utils';
+import { cn, isTypingTarget } from '@/lib/utils';
 
 type ParticipantLike = LocalParticipant | RemoteParticipant;
 type RoomListItem = ReturnType<typeof useStore.getState>['rooms'][number];
@@ -142,10 +142,42 @@ function TrackVideo({ participant, source, fit = 'contain', label, showResolutio
   );
 }
 
-function isTypingElement(): boolean {
-  const el = document.activeElement;
-  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement
-    || Boolean(el instanceof HTMLElement && el.isContentEditable);
+/** Shared stream mute button + volume slider for the mini-player and the full stage dock. */
+function StreamVolumeControl({ buttonClassName, sliderClassName, ariaLabel, buttonTestId }: {
+  buttonClassName?: string;
+  sliderClassName?: string;
+  ariaLabel: string;
+  buttonTestId?: string;
+}) {
+  const streamVolume = useStore((s) => s.streamVolume);
+  const streamMuted = useStore((s) => s.streamMuted);
+  const setStreamVolume = useStore((s) => s.setStreamVolume);
+  const setStreamMuted = useStore((s) => s.setStreamMuted);
+  return (
+    <>
+      <Tip content={streamMuted ? 'Unmute stream sound' : 'Mute stream sound'}>
+        <button
+          onClick={() => setStreamMuted(!streamMuted)}
+          className={cn('flex shrink-0 items-center justify-center', buttonClassName)}
+          aria-label={streamMuted ? 'Unmute stream audio' : 'Mute stream audio'}
+          data-testid={buttonTestId}
+        >
+          {streamMuted || streamVolume === 0 ? <VolumeX className="h-4 w-4" /> : streamVolume < 0.5 ? <Volume1 className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+        </button>
+      </Tip>
+      <input
+        type="range"
+        min={0}
+        max={1.5}
+        step={0.05}
+        value={streamMuted ? 0 : streamVolume}
+        onChange={(e) => setStreamVolume(Number(e.target.value))}
+        className={cn('h-1 cursor-pointer accent-accent', sliderClassName)}
+        aria-label={ariaLabel}
+        title={`Stream volume: ${Math.round((streamMuted ? 0 : streamVolume) * 100)}%`}
+      />
+    </>
+  );
 }
 
 export function VideoStage() {
@@ -158,7 +190,6 @@ export function VideoStage() {
   const focusedStreamKey = useStore((s) => s.focusedStreamKey);
   const screenSharing = useStore((s) => s.screenSharing);
   const screenShareHasAudio = useStore((s) => s.screenShareHasAudio);
-  const streamVolume = useStore((s) => s.streamVolume);
   const streamMuted = useStore((s) => s.streamMuted);
   const streamQuality = useStore((s) => s.streamQuality);
   const muted = useStore((s) => s.muted);
@@ -168,8 +199,6 @@ export function VideoStage() {
   const closeStage = useStore((s) => s.closeStage);
   const minimizeStage = useStore((s) => s.minimizeStage);
   const expandStage = useStore((s) => s.expandStage);
-  const setStreamMuted = useStore((s) => s.setStreamMuted);
-  const setStreamVolume = useStore((s) => s.setStreamVolume);
   const setStreamQuality = useStore((s) => s.setStreamQuality);
   const setScreenShareModalOpen = useStore((s) => s.setScreenShareModalOpen);
   const rightOpen = useStore((s) => s.rightOpen);
@@ -315,7 +344,7 @@ export function VideoStage() {
   useEffect(() => {
     if (!stageOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (isTypingElement() || document.querySelector('[role="dialog"][data-state="open"]')) return;
+      if (isTypingTarget() || document.querySelector('[role="dialog"][data-state="open"]')) return;
       if (e.code === 'KeyF' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
         e.preventDefault();
         void toggleFullscreen();
@@ -366,7 +395,7 @@ export function VideoStage() {
   if (!stageOpen) {
     if (!miniStreamOpen || typeof document === 'undefined') return null;
     return createPortal(
-      <div className="fixed bottom-24 right-4 z-[60] w-[min(380px,calc(100vw-32px))] overflow-hidden rounded-2xl border border-accent/30 bg-[#111411] shadow-float" data-testid="mini-stream-player">
+      <div className="fixed bottom-24 right-4 z-[60] w-[min(380px,calc(var(--app-vw)-32px))] overflow-hidden rounded-2xl border border-accent/30 bg-[#111411] shadow-float" data-testid="mini-stream-player">
         <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[#161a16] px-2.5 py-2">
           <button onClick={expandStage} className="flex min-w-0 flex-1 items-center gap-2 text-left">
             <MonitorUp className="h-3.5 w-3.5 shrink-0 text-accent" />
@@ -395,22 +424,12 @@ export function VideoStage() {
           )}
         </div>
         <div className="flex items-center gap-2 border-t border-white/[0.06] px-3 py-2">
-          <Tip content={streamMuted ? 'Unmute stream sound' : 'Mute stream sound'}>
-            <button onClick={() => setStreamMuted(!streamMuted)} className={cn('flex h-8 w-8 items-center justify-center rounded-lg', streamMuted ? 'bg-danger/15 text-danger' : 'text-ink hover:bg-white/[0.07]')} aria-label={streamMuted ? 'Unmute stream sound' : 'Mute stream sound'}>
-              {streamMuted || streamVolume === 0 ? <VolumeX className="h-4 w-4" /> : streamVolume < 0.5 ? <Volume1 className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-            </button>
-          </Tip>
-          <input
-            type="range"
-            min={0}
-            max={1.5}
-            step={0.05}
-            value={streamMuted ? 0 : streamVolume}
-            onChange={(e) => setStreamVolume(Number(e.target.value))}
-            className="h-1 flex-1 cursor-pointer accent-accent"
-            aria-label="Mini stream volume"
+          <StreamVolumeControl
+            buttonClassName={cn('h-8 w-8 rounded-lg', streamMuted ? 'bg-danger/15 text-danger' : 'text-ink hover:bg-white/[0.07]')}
+            sliderClassName="min-w-0 flex-1"
+            ariaLabel="Mini stream volume"
           />
-          <button onClick={expandStage} className="rounded-lg bg-accent/15 px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-accent/25">Watch full</button>
+          <button onClick={expandStage} className="shrink-0 rounded-lg bg-accent/15 px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-accent/25">Watch full</button>
         </div>
       </div>,
       document.body,
@@ -439,7 +458,7 @@ export function VideoStage() {
       data-testid="stream-stage"
     >
       {/* Top navigation & stream switcher */}
-      <div className={cn('z-20 flex min-h-[56px] shrink-0 items-center gap-3 border-b border-white/[0.07] bg-[#121512]/95 px-3 transition-opacity duration-200', hideChrome && 'pointer-events-none opacity-0')}>
+      <div className={cn('z-20 flex min-h-[56px] shrink-0 items-center gap-2 border-b border-white/[0.07] bg-[#121512]/95 px-2 transition-opacity duration-200 sm:gap-3 sm:px-3', hideChrome && 'pointer-events-none opacity-0')}>
         <div className="flex shrink-0 items-center gap-1">
           <Tip content={<TipLines title="Back to space" detail="Keeps the stream playing in a small corner mini-player." />}>
             <button onClick={minimizeStage} className="flex h-9 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted hover:bg-white/[0.06] hover:text-ink" aria-label="Minimize stream to mini player" data-testid="minimize-stream-button">
@@ -615,26 +634,11 @@ export function VideoStage() {
                     </>
                   ) : (
                     <>
-                      <Tip content={streamMuted ? 'Unmute stream sound' : 'Mute stream sound (voice chat stays on)'}>
-                        <button
-                          onClick={() => setStreamMuted(!streamMuted)}
-                          className={cn('flex h-9 w-9 items-center justify-center rounded-xl', streamMuted ? 'bg-danger/20 text-danger' : 'bg-white/[0.07] text-ink hover:bg-white/[0.12]')}
-                          aria-label={streamMuted ? 'Unmute stream audio' : 'Mute stream audio'}
-                          data-testid="stream-audio-mute-button"
-                        >
-                          {streamMuted || streamVolume === 0 ? <VolumeX className="h-4 w-4" /> : streamVolume < 0.5 ? <Volume1 className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                        </button>
-                      </Tip>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1.5}
-                        step={0.05}
-                        value={streamMuted ? 0 : streamVolume}
-                        onChange={(e) => setStreamVolume(Number(e.target.value))}
-                        className="h-1 w-16 cursor-pointer accent-accent sm:w-24"
-                        aria-label="Stream volume"
-                        title={`Stream volume: ${Math.round((streamMuted ? 0 : streamVolume) * 100)}%`}
+                      <StreamVolumeControl
+                        buttonClassName={cn('h-9 w-9 rounded-xl', streamMuted ? 'bg-danger/20 text-danger' : 'bg-white/[0.07] text-ink hover:bg-white/[0.12]')}
+                        sliderClassName="w-16 sm:w-24"
+                        ariaLabel="Stream volume"
+                        buttonTestId="stream-audio-mute-button"
                       />
                     </>
                   )}

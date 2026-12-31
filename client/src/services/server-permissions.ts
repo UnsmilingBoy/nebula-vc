@@ -22,6 +22,8 @@ export function canChangeTargetRole(server: Server | undefined, me: User | null 
   if (!canManageRolesOnServer(server, me)) return false;
   // Server creator is permanently an admin of their server.
   if (target.isOwner || target.userId === server?.ownerId) return false;
+  // Guests are temporary visitors and cannot hold or receive server roles.
+  if (target.role === 'guest' || target.isGuest) return false;
   if (target.isSuperuser && !me?.isSuperuser) return false;
   return true;
 }

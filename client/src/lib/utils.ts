@@ -36,3 +36,29 @@ export function fileUrl(url: string | undefined, apiOrigin: string): string {
   if (url.startsWith('sticker:')) return url;
   return `${apiOrigin}${url.startsWith('/') ? '' : '/'}${url}`;
 }
+
+/** Current interface scale (1 = 100%). The whole UI is zoomed through the html element. */
+export function uiScale(): number {
+  if (typeof document === 'undefined') return 1;
+  const el = document.documentElement;
+  const raw = el.style.getPropertyValue('--ui-zoom') || getComputedStyle(el).getPropertyValue('--ui-zoom');
+  const z = Number.parseFloat(raw);
+  return Number.isFinite(z) && z > 0 ? z : 1;
+}
+
+/** Viewport size in app layout pixels (screen pixels divided by the interface scale). */
+export function appViewport(): { width: number; height: number } {
+  const z = uiScale();
+  return {
+    width: (typeof window !== 'undefined' ? window.innerWidth : 1280) / z,
+    height: (typeof window !== 'undefined' ? window.innerHeight : 800) / z,
+  };
+}
+
+/** True when keyboard input should go to a text field instead of app shortcuts. */
+export function isTypingTarget(): boolean {
+  if (typeof document === 'undefined') return false;
+  const el = document.activeElement;
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+    || el instanceof HTMLSelectElement || (el instanceof HTMLElement && el.isContentEditable);
+}

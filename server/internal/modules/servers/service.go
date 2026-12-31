@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,13 +20,14 @@ import (
 )
 
 type Service struct {
-	pool *pgxpool.Pool
-	rdb  *redis.Client
-	bus  *realtime.Bus
+	pool     *pgxpool.Pool
+	rdb      *redis.Client
+	bus      *realtime.Bus
+	presence *realtime.PresenceStore
 }
 
 func NewService(pool *pgxpool.Pool, rdb *redis.Client) *Service {
-	return &Service{pool: pool, rdb: rdb}
+	return &Service{pool: pool, rdb: rdb, presence: realtime.NewPresenceStore(rdb)}
 }
 
 func (s *Service) SetBus(bus *realtime.Bus) { s.bus = bus }
@@ -169,10 +171,47 @@ func (s *Service) Join(ctx context.Context, userID string, isGuest bool, serverI
 	if !srv.Joined && !srv.IsPublic && srv.InviteCode != strings.TrimSpace(inviteCode) {
 		return Server{}, apperror.ErrForbidden("This server is private. Provide a valid invite code.")
 	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO server_members(server_id, user_id, role) VALUES($1,$2,'member') ON CONFLICT (server_id, user_id) DO NOTHING`, serverID, userID); err != nil {
+	tag, err := s.pool.Exec(ctx, `INSERT INTO server_members(server_id, user_id, role) VALUES($1,$2,'member') ON CONFLICT (server_id, user_id) DO NOTHING`, serverID, userID)
+	if err != nil {
 		return Server{}, err
 	}
+	if tag.RowsAffected() > 0 {
+		s.announceMembership(ctx, serverID, userID, userID, false)
+	}
 	return s.Get(ctx, serverID, userID)
+}
+
+// announceMembership pushes a member-list change to every client viewing the server
+// so member lists, role pages and member counts update without a reload.
+func (s *Service) announceMembership(ctx context.Context, serverID, targetUserID, actorID string, removed bool) {
+	if s.bus == nil {
+		return
+	}
+	role := "member"
+	if removed {
+		role = ""
+	}
+	payload := map[string]any{
+		"serverId": serverID, "targetUserId": targetUserID, "userId": targetUserID,
+		"role": role, "actorId": actorID, "removed": removed,
+	}
+	if rows, err := s.pool.Query(ctx, `SELECT id FROM rooms WHERE server_id=$1`, serverID); err == nil {
+		var ids []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		for _, rid := range ids {
+			s.bus.PublishRoom(ctx, rid, "server.roles", payload)
+		}
+	}
+	s.bus.PublishUser(ctx, targetUserID, "server.roles", payload)
+	if actorID != "" && actorID != targetUserID {
+		s.bus.PublishUser(ctx, actorID, "server.roles", payload)
+	}
 }
 
 // Visit grants temporary room access without creating a persistent server_members row.
@@ -196,7 +235,10 @@ func (s *Service) Leave(ctx context.Context, userID, serverID string) error {
 	if srv.OwnerID == userID {
 		return apperror.ErrConflict("You own this server. Transfer ownership or delete the server instead.")
 	}
-	_, err = s.pool.Exec(ctx, `DELETE FROM server_members WHERE server_id=$1 AND user_id=$2`, serverID, userID)
+	tag, err := s.pool.Exec(ctx, `DELETE FROM server_members WHERE server_id=$1 AND user_id=$2`, serverID, userID)
+	if err == nil && tag.RowsAffected() > 0 {
+		s.announceMembership(ctx, serverID, userID, userID, true)
+	}
 	return err
 }
 
@@ -204,6 +246,12 @@ func (s *Service) Members(ctx context.Context, serverID, userID string) ([]Membe
 	var canView bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM servers s WHERE s.id=$1 AND (s.is_public OR s.owner_id=$2 OR EXISTS(SELECT 1 FROM server_members sm WHERE sm.server_id=s.id AND sm.user_id=$2)))`, serverID, userID).Scan(&canView); err != nil {
 		return nil, err
+	}
+	if !canView && s.rdb != nil {
+		// Guests visiting a private server hold an ephemeral Redis visit grant.
+		if granted, err := s.rdb.Exists(ctx, "nebula:access:server:"+serverID+":"+userID).Result(); err == nil && granted > 0 {
+			canView = true
+		}
 	}
 	if !canView {
 		return nil, apperror.ErrForbidden("Join the server to view its member list.")
@@ -218,14 +266,66 @@ func (s *Service) Members(ctx context.Context, serverID, userID string) ([]Membe
 	}
 	defer rows.Close()
 	out := []Member{}
+	memberIDs := map[string]bool{}
 	for rows.Next() {
 		var m Member
 		if err := rows.Scan(&m.UserID, &m.Username, &m.DisplayName, &m.AvatarURL, &m.AccentColor, &m.CustomStatus, &m.Role, &m.IsSuperuser, &m.IsOwner, &m.JoinedAt); err != nil {
 			return nil, err
 		}
+		memberIDs[m.UserID] = true
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Guests never hold a permanent membership row, so include the ones currently
+	// present in this server's rooms to keep them visible in the member list.
+	if s.presence != nil && s.rdb != nil {
+		guests := map[string]Member{}
+		roomRows, qErr := s.pool.Query(ctx, `SELECT id FROM rooms WHERE server_id=$1`, serverID)
+		if qErr == nil {
+			var roomIDs []string
+			for roomRows.Next() {
+				var id string
+				if roomRows.Scan(&id) == nil {
+					roomIDs = append(roomIDs, id)
+				}
+			}
+			roomRows.Close()
+			for _, rid := range roomIDs {
+				participants, pErr := s.presence.List(ctx, rid)
+				if pErr != nil {
+					continue
+				}
+				for _, p := range participants {
+					if !p.IsGuest || memberIDs[p.UserID] {
+						continue
+					}
+					if _, dup := guests[p.UserID]; dup {
+						continue
+					}
+					joinedAt, parseErr := time.Parse(time.RFC3339, p.JoinedAt)
+					if parseErr != nil {
+						joinedAt = time.Now().UTC()
+					}
+					guests[p.UserID] = Member{
+						UserID: p.UserID, Username: p.Username, DisplayName: p.DisplayName,
+						AvatarURL: p.AvatarURL, AccentColor: p.AccentColor, Role: "guest",
+						IsGuest: true, JoinedAt: joinedAt,
+					}
+				}
+			}
+		}
+		if len(guests) > 0 {
+			list := make([]Member, 0, len(guests))
+			for _, g := range guests {
+				list = append(list, g)
+			}
+			sort.Slice(list, func(i, j int) bool { return list[i].DisplayName < list[j].DisplayName })
+			out = append(out, list...)
+		}
+	}
+	return out, nil
 }
 
 // SeedDefaults creates a starter public community if the instance has no servers yet.

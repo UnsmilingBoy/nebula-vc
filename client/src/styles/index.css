@@ -14,13 +14,23 @@
   --speaking: #48B880;
   --danger: #FF6B6B;
   --glass-bg: rgba(20, 22, 20, .62);
+  --ui-zoom: 1;
+  /* Viewport size in app layout pixels. The whole page is zoomed on <html>, and CSS
+     viewport units stay in unzoomed pixels, so in-app sizing uses these instead. */
+  --app-vw: calc(100vw / var(--ui-zoom));
+  --app-vh: calc(100dvh / var(--ui-zoom));
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
 
+html {
+  zoom: var(--ui-zoom);
+}
+
 html, body, #root {
   height: 100%;
+  width: 100%;
   margin: 0;
   background: var(--bg);
   color: var(--text);

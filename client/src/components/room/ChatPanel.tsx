@@ -37,7 +37,7 @@ export function ChatPanel({ compact = false }: { compact?: boolean }) {
   }, [messages.length, activeRoomId]);
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-w-0 flex-col">
       <div className="border-b border-white/[0.07] px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <Hash className="h-4 w-4 text-accent" />
@@ -48,7 +48,7 @@ export function ChatPanel({ compact = false }: { compact?: boolean }) {
         </p>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 py-2 space-y-3">
+      <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 space-y-3">
         {messagesLoading && !messages.length && (
           <div className="space-y-3 py-2" aria-busy="true" aria-label="Loading messages">
             {[0, 1, 2].map((i) => (

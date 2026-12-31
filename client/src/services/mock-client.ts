@@ -2,7 +2,10 @@ import type {
   AuthResponse, BotItem, BotSearchResponse, BotState, DMThread, GifItem, GifSearchResponse, Message, MessageAttachment, Participant,
   Room, Server, ServerEmote, ServerMember, User, VoiceTokenResponse,
 } from '@/types/models';
-import type { BotControlAction, BotControlOpts, NebulaClient, RealtimeConnection, RealtimeHandlers } from './types';
+import type {
+  AdminCacheClearResult, AdminLogEntry, AdminLogsResult, AdminOverview, AdminServerInfo, BotControlAction, BotControlOpts,
+  NebulaClient, RealtimeConnection, RealtimeHandlers, YouTubeProxyStatus,
+} from './types';
 import type { MP3Status } from '@/types/models';
 import { ApiError } from './http-client';
 
@@ -563,6 +566,92 @@ export class MockNebulaClient implements NebulaClient {
   async listAllServers(): Promise<Server[]> {
     if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only a superuser can view all servers.');
     return this.servers.map((s) => ({ ...s }));
+  }
+
+  private ytProxy: YouTubeProxyStatus = { configured: false, source: '' };
+
+  async getYouTubeProxy(): Promise<YouTubeProxyStatus> {
+    if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only a superuser can change the music proxy.');
+    return { ...this.ytProxy };
+  }
+
+  async saveYouTubeProxy(proxy: string): Promise<YouTubeProxyStatus> {
+    if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only a superuser can change the music proxy.');
+    const raw = proxy.trim();
+    let parsed: URL;
+    try { parsed = new URL(raw); } catch { throw new ApiError(422, 'VALIDATION_ERROR', 'This is not a valid proxy URL.'); }
+    if (!['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'].includes(parsed.protocol) || !parsed.hostname || !parsed.port) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'Proxy URL needs a scheme, host and port, for example socks5://1.2.3.4:1080.');
+    }
+    const masked = `${parsed.protocol}//${parsed.username ? `${parsed.username}${parsed.password ? ':***' : ''}@` : ''}${parsed.host}`;
+    this.ytProxy = { configured: true, source: 'saved', proxy: masked, updatedAt: Math.floor(Date.now() / 1000) };
+    return { ...this.ytProxy };
+  }
+
+  async deleteYouTubeProxy(): Promise<YouTubeProxyStatus> {
+    if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only a superuser can change the music proxy.');
+    this.ytProxy = { configured: false, source: '' };
+    return { ...this.ytProxy };
+  }
+
+  private demoMusicInfo() {
+    return {
+      cachedFiles: 0, cacheBytes: 0, maxBytes: 350 * 1024 * 1024, jobsRunning: 0,
+      proxy: { configured: this.ytProxy.configured, source: this.ytProxy.source, proxy: this.ytProxy.proxy },
+    };
+  }
+
+  async getAdminOverview(): Promise<AdminOverview> {
+    if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only a superuser can use the admin panel.');
+    const rooms = Object.values(this.roomsByServer).flat();
+    const active = rooms.filter((r) => r.participants.length > 0);
+    const online = new Set<string>();
+    active.forEach((r) => r.participants.forEach((p) => online.add(p.userId)));
+    const messages = Object.values(this.messagesByRoom).reduce((n, list) => n + list.length, 0);
+    const registered = this.users.filter((u) => !u.isGuest).length;
+    return {
+      system: {
+        uptimeSeconds: Math.floor(performance.now() / 1000), now: new Date().toISOString(), goVersion: 'demo mode',
+        numCpu: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4, goroutines: 0, memoryAllocMb: 0, memorySysMb: 0,
+      },
+      counts: {
+        usersTotal: this.users.length, usersRegistered: registered, usersGuests: this.users.length - registered,
+        superusers: this.users.filter((u) => u.isSuperuser).length, usersOnline: online.size,
+        servers: this.servers.length, rooms: rooms.length, activeRooms: active.length, messages, botItems: 0,
+      },
+      health: { databaseOk: true, databaseLatencyMs: 0, redisOk: true, redisLatencyMs: 0 },
+      music: this.demoMusicInfo(),
+    };
+  }
+
+  async getAdminLogs(opts?: { limit?: number; level?: string; q?: string }): Promise<AdminLogsResult> {
+    if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only a superuser can use the admin panel.');
+    const sample: AdminLogEntry[] = [
+      { time: new Date().toISOString(), level: 'INFO', msg: 'demo mode: server logs use sample data', attrs: { mode: 'demo' } },
+      { time: new Date(Date.now() - 60_000).toISOString(), level: 'INFO', msg: 'nebula api listening', attrs: { addr: ':8080' } },
+    ];
+    const rank = (l: string) => (l === 'ERROR' ? 3 : l === 'WARN' ? 2 : l === 'INFO' ? 1 : 0);
+    const min = rank((opts?.level || '').toUpperCase());
+    const q = (opts?.q || '').toLowerCase();
+    const items = sample.filter((e) => rank(e.level) >= min && (!q || e.msg.toLowerCase().includes(q))).slice(0, opts?.limit || 200);
+    return { items, bufferSize: sample.length, capacity: 2000 };
+  }
+
+  async getAdminServersOverview(): Promise<AdminServerInfo[]> {
+    if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only a superuser can use the admin panel.');
+    return this.servers.map((s) => {
+      const owner = this.users.find((u) => u.id === s.ownerId);
+      return {
+        id: s.id, name: s.name, isPublic: s.isPublic, inviteCode: s.inviteCode,
+        ownerUsername: owner?.username || '', ownerDisplayName: owner?.displayName || '',
+        memberCount: s.memberCount, roomCount: (this.roomsByServer[s.id] || []).length, createdAt: s.createdAt,
+      };
+    });
+  }
+
+  async clearMP3Cache(): Promise<AdminCacheClearResult> {
+    if (!this.user.isSuperuser) throw new ApiError(403, 'FORBIDDEN', 'Only a superuser can use the admin panel.');
+    return { filesRemoved: 0, bytesFreed: 0, music: this.demoMusicInfo() };
   }
 
   async listRooms(serverId: string) {

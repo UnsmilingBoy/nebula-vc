@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { X, Shield, Users, Settings, Copy, Crown, Loader2, UserMinus, UserPlus, Lock, Globe } from 'lucide-react';
+import { Shield, Users, Settings, Copy, Crown, Loader2, UserMinus, UserPlus, Lock, Globe } from 'lucide-react';
 import { useStore } from '@/store/useStore';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Switch, Badge } from '@/components/ui/switch';
 import { Avatar } from '@/components/ui/avatar';
 import { Tip } from '@/components/ui/tooltip';
+import { SectionCard, SettingsCloseButton } from './SettingsShared';
 import { isWails } from '@/services/http-client';
 import { getClient } from '@/services/runtime';
 import { canChangeTargetRole, canKickTarget, canManageRolesOnServer, canManageServer, effectiveServerRole } from '@/services/server-permissions';
@@ -80,7 +81,8 @@ export function ServerSettingsModal() {
   const close = () => setModal('serverSettings', false);
 
   const admins = items.filter((m) => m.role === 'admin');
-  const members = items.filter((m) => m.role !== 'admin');
+  const members = items.filter((m) => m.role !== 'admin' && m.role !== 'guest');
+  const guests = items.filter((m) => m.role === 'guest');
   const match = (m: ServerMember) => `${m.displayName} ${m.username}`.toLowerCase().includes(filter.toLowerCase());
 
   const changeRole = async (m: ServerMember, role: 'admin' | 'member') => {
@@ -124,7 +126,7 @@ export function ServerSettingsModal() {
     const kickable = canKickTarget(server, me, m);
     return (
       <div key={m.userId} className="flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.05] bg-white/[0.02] px-3.5 py-2.5 hover:bg-white/[0.04]" data-testid={`member-role-row-${m.username}`}>
-        <Avatar name={m.displayName} avatarUrl={m.avatarUrl} accentColor={m.accentColor} size="sm" />
+        <Avatar name={m.displayName} avatarUrl={m.avatarUrl} accentColor={m.accentColor} size="sm" isGuest={Boolean(m.isGuest)} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-semibold text-ink">{m.displayName}</span>
@@ -147,7 +149,7 @@ export function ServerSettingsModal() {
               <option value="member">Member</option>
             </select>
           ) : (
-            <Badge tone={m.role === 'admin' ? 'accent' : 'neutral'}>{m.role === 'admin' ? 'Admin' : 'Member'}</Badge>
+            <Badge tone={m.role === 'admin' ? 'accent' : 'neutral'}>{m.role === 'admin' ? 'Admin' : m.role === 'guest' ? 'Guest' : 'Member'}</Badge>
           )}
           {kickable && (
             <Tip content={`Remove ${m.displayName} from server`} wrapTrigger={busyRow === m.userId}>
@@ -175,7 +177,7 @@ export function ServerSettingsModal() {
       aria-label={`${server.name} server settings`}
       data-testid="server-settings-page"
     >
-      <aside className="flex w-[240px] shrink-0 flex-col justify-between border-r border-white/[0.06] bg-[#0A0C0A] px-4 py-7">
+      <aside className="flex w-[196px] shrink-0 flex-col justify-between overflow-y-auto border-r border-white/[0.06] bg-[#0A0C0A] px-3 py-5 sm:px-4 sm:py-7 xl:w-[240px]">
         <div>
           <div className="mb-4 flex items-center gap-2.5 px-3">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-xs font-bold text-accent ring-1 ring-accent/25">
@@ -210,22 +212,18 @@ export function ServerSettingsModal() {
       </aside>
 
       <div className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[780px] px-8 py-10">
+        <div className="mx-auto w-full max-w-[780px] px-4 py-6 sm:px-8 sm:py-10">
           <div className="mb-7 flex items-start justify-between gap-4">
             <div>
               <h2 className="text-xl font-bold tracking-tight text-ink">{tab === 'overview' ? 'Server Overview' : 'Roles & Members'}</h2>
               {tab === 'overview' && <p className="mt-1 text-xs text-muted">Name, icon and who can find this server.</p>}
             </div>
-            <button onClick={close} className="group flex flex-col items-center gap-1 text-muted hover:text-ink" aria-label="Close server settings" data-testid="close-server-settings-button">
-              <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.03] group-hover:border-accent/50"><X className="h-5 w-5" /></span>
-              <span className="text-[9px] font-bold tracking-wider">ESC</span>
-            </button>
+            <SettingsCloseButton onClose={close} label="Close server settings" testId="close-server-settings-button" />
           </div>
 
           {tab === 'overview' && (
             <div className="space-y-5">
-              <section className="rounded-2xl border border-white/[0.07] bg-[#121412] p-5">
-                <h3 className="text-sm font-semibold text-ink">Server profile</h3>
+              <SectionCard title="Server profile">
                 {!canEdit && (
                   <p className="mt-2 rounded-lg bg-white/[0.04] px-3 py-2 text-xs text-muted">Only server admins can edit these settings.</p>
                 )}
@@ -250,7 +248,7 @@ export function ServerSettingsModal() {
                   </div>
                   {canEdit && <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save changes'}</Button>}
                 </form>
-              </section>
+              </SectionCard>
             </div>
           )}
 
@@ -291,6 +289,14 @@ export function ServerSettingsModal() {
                     </Tip>
                     <div className="space-y-1.5">{members.filter(match).map(renderRow)}</div>
                   </div>
+                  {guests.length > 0 && (
+                    <div>
+                      <Tip content="Guests are temporary visitors. They cannot hold roles, and they leave when their visit ends.">
+                        <p className="mb-2 inline-block cursor-help px-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Guest — {guests.filter(match).length}</p>
+                      </Tip>
+                      <div className="space-y-1.5">{guests.filter(match).map(renderRow)}</div>
+                    </div>
+                  )}
                   {!items.length && !loading && <p className="py-4 text-center text-xs text-muted">No permanent members listed yet. Invite people with the server code.</p>}
                 </div>
               </section>

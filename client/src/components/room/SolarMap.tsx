@@ -9,7 +9,7 @@ import { PlanetArt, MoonArt } from '@/components/space/PlanetArt';
 import { describeHearing } from '@/services/hearing';
 import { zoneMetaForZone } from '@/store/useStore';
 import { userMenuTriggerProps } from '@/components/user/UserContextMenu';
-import { cn } from '@/lib/utils';
+import { cn, uiScale } from '@/lib/utils';
 import type { Participant, Room } from '@/types/models';
 
 function orbitRadius(p: Room) {
@@ -122,11 +122,13 @@ export function SolarMap() {
   };
 
   // Convert screen coordinates to solar map world coordinates.
+  // Pointer values are screen pixels; app layout pixels are screen pixels / UI scale.
   const screenToWorld = (clientX: number, clientY: number) => {
     const rect = containerRef.current!.getBoundingClientRect();
+    const scale = uiScale();
     return {
-      x: (clientX - rect.left - rect.width / 2 - pan.x) / zoom,
-      y: (clientY - rect.top - rect.height / 2 - pan.y) / zoom,
+      x: ((clientX - rect.left - rect.width / 2) / scale - pan.x) / zoom,
+      y: ((clientY - rect.top - rect.height / 2) / scale - pan.y) / zoom,
     };
   };
 
@@ -203,6 +205,23 @@ export function SolarMap() {
     return { x: p.spatialX + Math.cos(rad) * orbit, y: p.spatialY + Math.sin(rad) * orbit };
   };
 
+  /** Finds the planet or moon under a world position (shared by drag move and drop). */
+  const dropTargetAt = (w: { x: number; y: number }) => {
+    let targetId: string | undefined;
+    let best = Infinity;
+    for (const p of planets) {
+      const dp = Math.hypot(w.x - p.spatialX, w.y - p.spatialY);
+      if (dp < sphereRadius(p) + 34 && dp < best) { targetId = p.id; best = dp; }
+      const ms = moonsOf.get(p.id) || [];
+      ms.slice(0, 3).forEach((m, i) => {
+        const mp = moonWorldPos(p, i);
+        const dm = Math.hypot(w.x - mp.x, w.y - mp.y);
+        if (dm < 44 && dm < best) { targetId = m.id; best = dm; }
+      });
+    }
+    return targetId;
+  };
+
   const showParticipantMenu = (e: React.MouseEvent | React.PointerEvent, pt: Participant) => {
     e.preventDefault();
     e.stopPropagation();
@@ -231,39 +250,14 @@ export function SolarMap() {
       if (!selfDragOrigin.current) return;
       const dx = e.clientX - selfDragOrigin.current.x;
       const dy = e.clientY - selfDragOrigin.current.y;
-      const w = screenToWorld(e.clientX, e.clientY);
-      let targetId: string | undefined;
-      let best = Infinity;
-      for (const p of planets) {
-        const dp = Math.hypot(w.x - p.spatialX, w.y - p.spatialY);
-        if (dp < sphereRadius(p) + 34 && dp < best) { targetId = p.id; best = dp; }
-        const ms = moonsOf.get(p.id) || [];
-        ms.slice(0, 3).forEach((m, i) => {
-          const mp = moonWorldPos(p, i);
-          const dm = Math.hypot(w.x - mp.x, w.y - mp.y);
-          if (dm < 44 && dm < best) { targetId = m.id; best = dm; }
-        });
-      }
-      setDragSelf({ dx, dy, dropTargetId: targetId });
+      setDragSelf({ dx, dy, dropTargetId: dropTargetAt(screenToWorld(e.clientX, e.clientY)) });
     };
     const up = (e: PointerEvent) => {
       const origin = selfDragOrigin.current;
       const moved = origin ? Math.hypot(e.clientX - origin.x, e.clientY - origin.y) : 0;
       if (moved >= 8) {
         // Recompute drop target synchronously.
-        const w = screenToWorld(e.clientX, e.clientY);
-        let targetId: string | undefined;
-        let best = Infinity;
-        for (const p of planets) {
-          const dp = Math.hypot(w.x - p.spatialX, w.y - p.spatialY);
-          if (dp < sphereRadius(p) + 34 && dp < best) { targetId = p.id; best = dp; }
-          const ms = moonsOf.get(p.id) || [];
-          ms.slice(0, 3).forEach((m, i) => {
-            const mp = moonWorldPos(p, i);
-            const dm = Math.hypot(w.x - mp.x, w.y - mp.y);
-            if (dm < 44 && dm < best) { targetId = m.id; best = dm; }
-          });
-        }
+        const targetId = dropTargetAt(screenToWorld(e.clientX, e.clientY));
         if (targetId && targetId !== activeRoomId) {
           void joinRoom(targetId);
           const dest = rooms.find((r) => r.id === targetId);
@@ -292,9 +286,9 @@ export function SolarMap() {
   return (
     <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden" aria-label="Solar system voice map">
       {/* Top header */}
-      <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-bg/80 px-3 backdrop-blur-xl">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
+      <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-bg/80 px-2 backdrop-blur-xl sm:px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <div className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent', isSmallMap && 'hidden')}>
             <Orbit className="h-4 w-4" />
           </div>
           <div className="min-w-0">
@@ -302,7 +296,7 @@ export function SolarMap() {
               <h1 className="truncate text-sm font-semibold text-ink">{activeServer?.name || 'Nebula'}</h1>
               {activeServer && (
                 <Tip content={activeServer.isPublic ? 'Anyone can find and visit this server' : 'Access requires membership or an invite code'}>
-                  <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-white/[0.09] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-muted">
+                  <span className={cn('inline-flex items-center gap-1 rounded-full border border-white/[0.09] bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-muted', isSmallMap ? 'hidden' : 'hidden sm:inline-flex')}>
                     {activeServer.isPublic ? <Globe className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />}
                     {activeServer.isPublic ? 'Public' : 'Private'}
                   </span>
@@ -310,7 +304,7 @@ export function SolarMap() {
               )}
               {mode === 'demo' && (
                 <Tip content="Demo mode uses simulated rooms and people. Voice and messages stay on this device.">
-                  <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2 py-0.5 text-[10px] text-amber-200">Demo</span>
+                  <span className={cn('rounded-full border border-amber-400/25 bg-amber-400/10 px-2 py-0.5 text-[10px] text-amber-200', isSmallMap && 'hidden')}>Demo</span>
                 </Tip>
               )}
             </div>
@@ -324,7 +318,7 @@ export function SolarMap() {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex min-w-0 shrink items-center gap-0.5 overflow-x-auto">
           <Tip content="Server members and their roles">
             <button onClick={() => setModal('members', true)} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-ink" aria-label="View server members">
               <Users className="h-4 w-4" /><span className="hidden 2xl:inline">Members</span>
@@ -356,8 +350,8 @@ export function SolarMap() {
             </button>
           </Tip>
           <Tip content="Discover, join or create servers">
-            <button onClick={() => openServerHub('discover')} className="flex h-11 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-ink" aria-label="Servers and invites">
-              <Server className="h-4 w-4" /><span className="hidden lg:inline">Servers</span>
+            <button onClick={() => openServerHub('discover')} className="flex h-11 shrink-0 items-center gap-1 rounded-control px-2 text-xs text-muted hover:bg-white/5 hover:text-ink" aria-label="Servers and invites">
+              <Server className="h-4 w-4" /><span className="hidden 2xl:inline">Servers</span>
             </button>
           </Tip>
           <Tip content={reduceEffects ? 'Effects reduced: blur and glow are off. Click to restore.' : 'Reduce effects (disable blur, glow and animations)'}>
@@ -390,7 +384,7 @@ export function SolarMap() {
         tabIndex={0}
         onKeyDown={handleKeyPan}
         onPointerDown={onMapPointerDown}
-        onPointerMove={(e) => { if (panning) setPan({ x: panStart.current.x + (e.clientX - panStart.current.px), y: panStart.current.y + (e.clientY - panStart.current.py) }); }}
+        onPointerMove={(e) => { if (panning) { const s = uiScale(); setPan({ x: panStart.current.x + (e.clientX - panStart.current.px) / s, y: panStart.current.y + (e.clientY - panStart.current.py) / s }); } }}
         onPointerUp={() => setPanning(false)}
         className={cn('relative min-h-0 flex-1 overflow-hidden outline-none select-none', panning ? 'cursor-grabbing' : 'cursor-grab')}
         aria-label="Solar system voice map. Arrow keys pan, plus and minus zoom."
@@ -608,13 +602,13 @@ export function SolarMap() {
 
           {/* Drag ghost */}
           {dragSelf && Math.hypot(dragSelf.dx, dragSelf.dy) > 6 && activeZone && (
-            <div className="pointer-events-none absolute z-40" style={{ left: dragSelf.dx / zoom, top: dragSelf.dy / zoom }}>
+            <div className="pointer-events-none absolute z-40" style={{ left: dragSelf.dx / uiScale() / zoom, top: dragSelf.dy / uiScale() / zoom }}>
               <Avatar name={user?.displayName || 'You'} accentColor={user?.accentColor} size="md" ring />
             </div>
           )}
 
           {!planets.length && (
-            <div className="pointer-events-auto absolute left-1/2 top-1/2 w-72 -translate-x-1/2 -translate-y-1/2 rounded-panel border border-white/[0.07] bg-surface/95 p-5 text-center">
+            <div className="pointer-events-auto absolute left-1/2 top-1/2 w-[min(288px,calc(100%-24px))] -translate-x-1/2 -translate-y-1/2 rounded-panel border border-white/[0.07] bg-surface/95 p-5 text-center">
               <Compass className="mx-auto mb-2 h-7 w-7 text-accent" />
               <p className="text-sm font-semibold">No planets here yet</p>
               <p className="mt-1 text-xs text-muted">
@@ -626,7 +620,7 @@ export function SolarMap() {
         </motion.div>
 
         {/* Minimap */}
-        {planets.length > 2 && (
+        {planets.length > 2 && !isSmallMap && (
           <Tip content="Click to fit all planets in view" side="left">
             <button onClick={fitAll} data-interactive="true" aria-label="Fit all planets" className="glass absolute bottom-64 right-3 hidden h-20 w-28 rounded-panel p-2 opacity-85 hover:opacity-100 lg:block">
               <div className="relative h-full w-full">

@@ -35,5 +35,6 @@ type Member struct {
 	Role         string    `json:"role"`
 	IsSuperuser  bool      `json:"isSuperuser"`
 	IsOwner      bool      `json:"isOwner"`
+	IsGuest      bool      `json:"isGuest"`
 	JoinedAt     time.Time `json:"joinedAt"`
 }

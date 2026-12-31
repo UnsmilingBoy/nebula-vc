@@ -197,6 +197,7 @@ export interface ServerMember {
   role: string;
   isSuperuser?: boolean;
   isOwner?: boolean;
+  isGuest?: boolean;
   joinedAt: string;
 }
 

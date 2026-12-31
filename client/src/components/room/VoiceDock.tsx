@@ -45,9 +45,9 @@ export function VoiceDock() {
 
   return (
     <div className="pointer-events-none absolute bottom-4 left-1/2 z-30 flex w-full max-w-[calc(100%-24px)] -translate-x-1/2 justify-center">
-      <div className="glass pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-full px-3 py-2 shadow-float">
+      <div className="glass pointer-events-auto flex max-w-full min-w-0 flex-wrap items-center justify-center gap-1.5 rounded-full px-3 py-2 shadow-float">
         <Tip content={<TipLines title={active ? (isMoon ? `${parentPlanet?.name} / ${active.name}` : `${active.name} surface`) : 'Not in a voice room'} detail={hearingDetail} />} side="top">
-          <div className="flex min-w-[155px] max-w-[235px] cursor-default items-center gap-2.5 border-r border-white/[0.07] pl-2 pr-3">
+          <div className="flex min-w-[140px] max-w-[235px] shrink cursor-default items-center gap-2.5 border-r border-white/[0.07] pl-2 pr-3">
             <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-full', activeRoomId && liveKitConnected && mode === 'live' ? 'bg-accent/15 text-accent' : 'bg-white/[0.05] text-muted')}>
               {isMoon ? <Orbit className="h-4 w-4" /> : <Radio className="h-4 w-4" />}
             </span>
@@ -192,7 +192,7 @@ export function VoiceDock() {
 
       {mediaError && (
         <Tip content={mediaError} wrapTrigger>
-          <div className="pointer-events-auto absolute -top-10 left-1/2 max-w-[min(520px,90vw)] -translate-x-1/2 truncate rounded-full border border-amber-400/25 bg-[#181B18] px-3 py-1 text-[11px] text-amber-200 shadow-lg">
+          <div className="pointer-events-auto absolute -top-10 left-1/2 max-w-[min(520px,calc(var(--app-vw)*0.9))] -translate-x-1/2 truncate rounded-full border border-amber-400/25 bg-[#181B18] px-3 py-1 text-[11px] text-amber-200 shadow-lg">
             {mediaError}
           </div>
         </Tip>

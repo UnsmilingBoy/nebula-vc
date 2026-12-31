@@ -32,7 +32,7 @@ export function ChatLightbox() {
         <img
           src={fileUrl(lightbox.url, apiOrigin)}
           alt={lightbox.name || 'Media preview'}
-          className="max-h-[86vh] max-w-[92vw] rounded-2xl object-contain shadow-float"
+          className="max-h-[calc(var(--app-vh)*0.86)] max-w-[calc(var(--app-vw)*0.92)] rounded-2xl object-contain shadow-float"
         />
         <div className="absolute right-3 top-3 flex gap-1.5">
           <a

@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"nebula/server/internal/config"
+	"nebula/server/internal/modules/admin"
 	"nebula/server/internal/modules/auth"
 	"nebula/server/internal/modules/bot"
 	"nebula/server/internal/modules/chat"
@@ -29,6 +30,7 @@ import (
 	"nebula/server/internal/modules/servers"
 	"nebula/server/internal/modules/users"
 	"nebula/server/internal/platform/apperror"
+	"nebula/server/internal/platform/logbuf"
 	"nebula/server/internal/platform/middleware"
 	"nebula/server/internal/realtime"
 )
@@ -38,6 +40,7 @@ type routerDeps struct {
 	pool   *pgxpool.Pool
 	rdb    *redis.Client
 	logger *slog.Logger
+	logBuf *logbuf.Buffer
 	ctx    context.Context
 }
 
@@ -121,6 +124,7 @@ func buildRouter(d routerDeps) http.Handler {
 	}
 	emotesH := emotes.NewHandler(pool, roomsSvc, serversSvc, cfg.UploadDir)
 	gifsH := gifs.NewHandler(gifs.NewService(cfg.GiphyAPIKey, rdb))
+	adminH := admin.NewHandler(admin.NewService(pool, rdb, d.logBuf, botSvc))
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -207,6 +211,13 @@ func buildRouter(d routerDeps) http.Handler {
 				r.Post("/admin/superuser", serversH.SetSuperuser)
 				r.Get("/admin/superusers", serversH.Superusers)
 				r.Get("/admin/servers", serversH.AllServers)
+				r.Get("/admin/overview", adminH.Overview)
+				r.Get("/admin/logs", adminH.Logs)
+				r.Get("/admin/server-overview", adminH.Servers)
+				r.Delete("/admin/cache/mp3", adminH.ClearMP3Cache)
+				r.Get("/admin/youtube-proxy", botH.YouTubeProxy)
+				r.Put("/admin/youtube-proxy", botH.SaveYouTubeProxy)
+				r.Delete("/admin/youtube-proxy", botH.DeleteYouTubeProxy)
 				r.Delete("/rooms/{id}", roomsH.Delete)
 			})
 

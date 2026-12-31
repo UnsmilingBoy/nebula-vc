@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  UserRound, Mic, Speaker, Keyboard, Palette, Music, Shield, Lock, Crown, Globe, X, RotateCcw,
+  UserRound, Mic, Speaker, Keyboard, Palette, Music, Shield, Lock, Crown, Globe, RotateCcw,
   Check, Copy, LogOut, Headphones, ShieldCheck, Loader2, RefreshCw, ArrowRight, BellRing, Play, Volume2,
 } from 'lucide-react';
 import { useStore, type SettingsSection } from '@/store/useStore';
@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/switch';
 import { Tip, InfoLabel } from '@/components/ui/tooltip';
 import { ProfileFields } from '@/components/modals/ProfileModal';
 import { HotkeyRow, HotkeyCaptureButton } from './HotkeyCapture';
+import { SectionCard, SettingsCloseButton } from './SettingsShared';
 import { isWails, DEFAULT_SERVER_ORIGIN } from '@/services/http-client';
 import { getClient } from '@/services/runtime';
 import {
@@ -21,6 +22,7 @@ import { canManageRolesOnServer, effectiveServerRole } from '@/services/server-p
 import { SOUND_CUE_LIST, playSoundCue, type SoundCueKind } from '@/services/sound-cues';
 import { cn } from '@/lib/utils';
 import type { Server, ServerMember, User } from '@/types/models';
+import type { AdminLogsResult, AdminOverview, AdminServerInfo, YouTubeProxyStatus } from '@/services/types';
 
 const THEME_COLORS = [
   { label: 'Nebula green', hex: '#3A9A6C' },
@@ -32,21 +34,6 @@ const THEME_COLORS = [
   { label: 'Coral', hex: '#D97757' },
   { label: 'Lime', hex: '#84A947' },
 ];
-
-function SectionCard({ title, description, children, action }: { title: string; description?: string; children: React.ReactNode; action?: React.ReactNode }) {
-  return (
-    <section className="rounded-2xl border border-white/[0.07] bg-[#121412] p-5">
-      <div className="mb-4 flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold text-ink">{title}</h3>
-          {description && <p className="mt-1 text-xs leading-relaxed text-muted">{description}</p>}
-        </div>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
-}
 
 function ToggleRow({ label, description, tip, checked, onChange, disabled }: { label: string; description?: string; tip?: React.ReactNode; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
@@ -559,9 +546,9 @@ function AppearanceSettings() {
           <ToggleRow label="Reduce effects" tip="Turns off glass blur, glows and motion effects for better performance." checked={reduceEffects} onChange={setReduceEffects} />
           <ToggleRow label="Show music cover art" tip="Turn off to skip loading thumbnails on slow connections." checked={musicThumbnails} onChange={setMusicThumbnails} />
         </div>
-        <div className="mt-4 flex items-center justify-between border-t border-white/[0.05] pt-4">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.05] pt-4">
           <InfoLabel label="Interface scale" tip="Scales the whole app interface. Saved on this device." />
-          <div className="flex gap-1 rounded-xl bg-bg p-1">
+          <div className="flex flex-wrap gap-1 rounded-xl bg-bg p-1">
             {[90, 100, 110, 120].map((z) => (
               <button key={z} onClick={() => setUiZoom(z)} className={cn('rounded-lg px-3 py-1.5 text-xs font-medium', uiZoom === z ? 'bg-accent text-on-accent' : 'text-muted hover:text-ink')}>{z}%</button>
             ))}
@@ -758,6 +745,28 @@ function RolesOverviewSettings() {
   );
 }
 
+function formatUptime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s % 60}s`;
+  return `${s}s`;
+}
+
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function formatLogTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString([], { hour12: false });
+}
+
 function SuperuserSettings() {
   const user = useStore((s) => s.user);
   const servers = useStore((s) => s.servers);
@@ -773,6 +782,17 @@ function SuperuserSettings() {
   const [superusers, setSuperusers] = useState<User[]>([]);
   const [suTarget, setSuTarget] = useState('');
   const [suBusy, setSuBusy] = useState(false);
+  const [proxyStatus, setProxyStatus] = useState<YouTubeProxyStatus | null>(null);
+  const [proxyText, setProxyText] = useState('');
+  const [proxyBusy, setProxyBusy] = useState(false);
+  const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [adminServers, setAdminServers] = useState<AdminServerInfo[]>([]);
+  const [logs, setLogs] = useState<AdminLogsResult | null>(null);
+  const [logLevel, setLogLevel] = useState('');
+  const [logQuery, setLogQuery] = useState('');
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [cacheBusy, setCacheBusy] = useState(false);
 
   useEffect(() => {
     void getClient().listAllServers().then((list) => {
@@ -782,6 +802,7 @@ function SuperuserSettings() {
       if (!serverId && servers[0]) setServerId(servers[0].id);
     });
     void getClient().listSuperusers().then(setSuperusers).catch(() => {});
+    void getClient().getYouTubeProxy().then(setProxyStatus).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -820,10 +841,151 @@ function SuperuserSettings() {
     }
   };
 
+  const onSaveProxy = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!proxyText.trim()) return;
+    setProxyBusy(true);
+    try {
+      const st = await getClient().saveYouTubeProxy(proxyText);
+      setProxyStatus(st);
+      setProxyText('');
+      showToast('Proxy saved. Retry the song in the room.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save the proxy.', 'error');
+    } finally {
+      setProxyBusy(false);
+    }
+  };
+
+  const onRemoveProxy = async () => {
+    setProxyBusy(true);
+    try {
+      const st = await getClient().deleteYouTubeProxy();
+      setProxyStatus(st);
+      showToast(st.configured ? 'Saved proxy removed. Server environment proxy is still active.' : 'Proxy removed. Music now connects directly.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove the proxy.', 'error');
+    } finally {
+      setProxyBusy(false);
+    }
+  };
+
+  const loadAdmin = async () => {
+    setAdminBusy(true);
+    try {
+      const [ov, srv] = await Promise.all([getClient().getAdminOverview(), getClient().getAdminServersOverview()]);
+      setOverview(ov);
+      setAdminServers(srv);
+    } catch { /* keep last values */ } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const loadLogs = async (level = logLevel, q = logQuery) => {
+    setLogsLoading(true);
+    try {
+      setLogs(await getClient().getAdminLogs({ limit: 250, level: level || undefined, q: q || undefined }));
+    } catch { /* keep last values */ } finally {
+      setLogsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!user?.isSuperuser) return;
+    void loadAdmin();
+    const timer = setInterval(() => void loadAdmin(), 15000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.isSuperuser]);
+
+  useEffect(() => {
+    if (!user?.isSuperuser) return;
+    void loadLogs(logLevel, logQuery);
+    const timer = setInterval(() => void loadLogs(logLevel, logQuery), 5000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.isSuperuser, logLevel, logQuery]);
+
+  const onClearCache = async () => {
+    setCacheBusy(true);
+    try {
+      const res = await getClient().clearMP3Cache();
+      showToast(`Cleared ${res.filesRemoved} cached MP3 file${res.filesRemoved === 1 ? '' : 's'} (${formatBytes(res.bytesFreed)}).`, 'success');
+      void loadAdmin();
+      void loadLogs();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Could not clear the music cache.', 'error');
+    } finally {
+      setCacheBusy(false);
+    }
+  };
+
   if (!user?.isSuperuser) return <p className="text-sm text-muted">Superuser access required.</p>;
 
   return (
     <div className="space-y-5" data-testid="superuser-settings">
+      <SectionCard
+        title="Server status"
+        description="Live health and usage of this server. Updates every 15 seconds."
+        action={
+          <Button size="sm" variant="ghost" disabled={adminBusy} onClick={() => { void loadAdmin(); void loadLogs(); }}>
+            <RefreshCw className={cn('h-3.5 w-3.5', adminBusy && 'animate-spin')} /> Refresh
+          </Button>
+        }
+      >
+        <div data-testid="admin-overview">
+          {overview ? (
+            <>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {[
+                  { label: 'Uptime', value: formatUptime(overview.system.uptimeSeconds) },
+                  { label: 'Online now', value: String(overview.counts.usersOnline) },
+                  { label: 'Users', value: `${overview.counts.usersRegistered} reg · ${overview.counts.usersGuests} guest` },
+                  { label: 'Superusers', value: String(overview.counts.superusers) },
+                  { label: 'Servers', value: String(overview.counts.servers) },
+                  { label: 'Rooms', value: `${overview.counts.rooms} (${overview.counts.activeRooms} active)` },
+                  { label: 'Messages', value: String(overview.counts.messages) },
+                  { label: 'Music tracks', value: String(overview.counts.botItems) },
+                ].map((item) => (
+                  <div key={item.label} className="rounded-xl bg-white/[0.03] px-3 py-2">
+                    <div className="text-[10px] uppercase tracking-wide text-muted">{item.label}</div>
+                    <div className="mt-0.5 truncate text-sm font-semibold text-ink">{item.value}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <div className="space-y-1.5 rounded-xl bg-white/[0.03] px-3 py-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted">Database</span>
+                    <span className="flex items-center gap-1.5"><Badge tone={overview.health.databaseOk ? 'live' : 'danger'}>{overview.health.databaseOk ? 'OK' : 'Down'}</Badge><span className="font-mono text-ink">{overview.health.databaseLatencyMs} ms</span></span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted">Redis</span>
+                    <span className="flex items-center gap-1.5"><Badge tone={overview.health.redisOk ? 'live' : 'danger'}>{overview.health.redisOk ? 'OK' : 'Down'}</Badge><span className="font-mono text-ink">{overview.health.redisLatencyMs} ms</span></span>
+                  </div>
+                </div>
+                <div className="space-y-1.5 rounded-xl bg-white/[0.03] px-3 py-2.5 text-xs">
+                  <div className="flex items-center justify-between"><span className="text-muted">Memory</span><span className="font-mono text-ink">{overview.system.memoryAllocMb} MB used · {overview.system.memorySysMb} MB reserved</span></div>
+                  <div className="flex items-center justify-between"><span className="text-muted">Process</span><span className="font-mono text-ink">{overview.system.goroutines} goroutines · {overview.system.numCpu} CPU</span></div>
+                  <div className="flex items-center justify-between"><span className="text-muted">Runtime</span><span className="font-mono text-ink">{overview.system.goVersion}</span></div>
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/[0.03] px-3 py-2.5 text-xs" data-testid="admin-music-cache">
+                <div className="min-w-0">
+                  <div className="text-ink">Music cache: {overview.music.cachedFiles} files · {formatBytes(overview.music.cacheBytes)} of {formatBytes(overview.music.maxBytes)}{overview.music.jobsRunning > 0 ? ` · ${overview.music.jobsRunning} converting` : ''}</div>
+                  <div className="mt-0.5 text-[11px] text-muted">Proxy: {overview.music.proxy.configured ? `${overview.music.proxy.proxy || 'configured'}${overview.music.proxy.source === 'env' ? ' (environment)' : ''}` : 'not set (direct connection)'}</div>
+                </div>
+                <Button size="sm" variant="outline" disabled={cacheBusy || overview.music.cachedFiles === 0} onClick={() => void onClearCache()} data-testid="admin-cache-clear">
+                  {cacheBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Clear music cache'}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-muted">{adminBusy ? 'Loading server status…' : 'Server status is not available.'}</p>
+          )}
+        </div>
+      </SectionCard>
+
       <SectionCard title="Assign roles in any server" description="Superusers can assign roles on any server, including servers they have not joined.">
         <label className="mb-1.5 block text-xs font-semibold text-ink">Target server</label>
         <select value={serverId} onChange={(e) => setServerId(e.target.value)} className={selectClass} data-testid="superuser-server-select">
@@ -847,6 +1009,8 @@ function SuperuserSettings() {
               <span className="truncate text-ink">{m.displayName} <span className="text-muted">@{m.username}</span>{m.isOwner ? ' (creator)' : ''}</span>
               {m.isOwner ? (
                 <Badge tone="accent">Admin</Badge>
+              ) : m.role === 'guest' ? (
+                <Badge tone="neutral">Guest</Badge>
               ) : (
                 <Tip content={m.role === 'admin' ? `Demote ${m.displayName} to Member` : `Promote ${m.displayName} to Admin`}>
                   <button
@@ -889,6 +1053,96 @@ function SuperuserSettings() {
         <form onSubmit={(e) => { e.preventDefault(); if (suTarget.trim()) void onToggleSuperuser(suTarget.trim(), true); }} className="mt-3 flex gap-2">
           <Input value={suTarget} onChange={(e) => setSuTarget(e.target.value)} placeholder="Username to grant Superuser" className="flex-1" />
           <Button type="submit" variant="outline" disabled={suBusy || !suTarget.trim()}><Crown className="h-3.5 w-3.5" /> Grant</Button>
+        </form>
+      </SectionCard>
+
+      <SectionCard
+        title="Servers on this instance"
+        description="Every server, its owner, member count and room count."
+        action={<Badge tone="neutral">{adminServers.length} total</Badge>}
+      >
+        <div className="max-h-64 space-y-1.5 overflow-y-auto" data-testid="admin-servers">
+          {adminServers.map((s) => (
+            <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/[0.025] px-3 py-2 text-xs">
+              <div className="min-w-0">
+                <div className="truncate font-medium text-ink">{s.name} <Badge tone={s.isPublic ? 'live' : 'neutral'}>{s.isPublic ? 'Public' : 'Private'}</Badge></div>
+                <div className="mt-0.5 truncate text-[11px] text-muted">Owner: {s.ownerDisplayName || 'Unknown'} @{s.ownerUsername || 'unknown'} · created {new Date(s.createdAt).toLocaleDateString()}</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-3 text-[11px] text-muted">
+                <span>{s.memberCount} members</span>
+                <span>{s.roomCount} rooms</span>
+                {s.inviteCode && <span className="font-mono text-ink" title="Invite code">{s.inviteCode}</span>}
+              </div>
+            </div>
+          ))}
+          {!adminServers.length && <p className="py-3 text-center text-xs text-muted">No servers yet.</p>}
+        </div>
+      </SectionCard>
+
+      <SectionCard
+        title="Server logs"
+        description="Recent server events kept in memory. Updates every 5 seconds. Logs reset when the server restarts."
+        action={
+          <Button size="sm" variant="ghost" disabled={logsLoading} onClick={() => void loadLogs()}>
+            <RefreshCw className={cn('h-3.5 w-3.5', logsLoading && 'animate-spin')} /> Refresh
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Input value={logQuery} onChange={(e) => setLogQuery(e.target.value)} placeholder="Search logs…" className="flex-1" data-testid="admin-logs-search" />
+          <select value={logLevel} onChange={(e) => setLogLevel(e.target.value)} className={cn(selectClass, 'sm:w-40')} data-testid="admin-logs-level">
+            <option value="">All levels</option>
+            <option value="info">Info and up</option>
+            <option value="warn">Warnings and errors</option>
+            <option value="error">Errors only</option>
+          </select>
+        </div>
+        <div className="mt-3 max-h-80 overflow-y-auto rounded-xl bg-black/30 p-1.5 font-mono text-[11px]" data-testid="admin-logs">
+          {logs?.items.length ? logs.items.map((entry, i) => (
+            <div key={`${entry.time}-${i}`} className="flex gap-2 rounded px-1.5 py-1 hover:bg-white/[0.03]" title={entry.time}>
+              <span className="shrink-0 text-muted">{formatLogTime(entry.time)}</span>
+              <span className={cn('w-11 shrink-0 font-semibold', entry.level === 'ERROR' ? 'text-red-400' : entry.level === 'WARN' ? 'text-amber-400' : 'text-muted')}>{entry.level}</span>
+              <span className="min-w-0 break-words text-ink">
+                {entry.msg}
+                {entry.attrs && Object.keys(entry.attrs).length > 0 && (
+                  <span className="text-muted"> {Object.entries(entry.attrs).map(([k, v]) => `${k}=${v}`).join(' ')}</span>
+                )}
+              </span>
+            </div>
+          )) : <p className="p-2 text-muted">{logsLoading ? 'Loading logs…' : 'No log entries match.'}</p>}
+        </div>
+        {logs && <p className="mt-2 text-[11px] text-muted">{logs.items.length} shown · {logs.bufferSize} of {logs.capacity} buffered</p>}
+      </SectionCard>
+
+      <SectionCard
+        title="Music playback proxy"
+        description="YouTube blocks many server IPs (Sign in to confirm you are not a bot). Set an HTTP or SOCKS5 proxy here. The server sends all YouTube player requests and audio downloads through it."
+        action={<Badge tone={proxyStatus?.configured ? 'accent' : 'neutral'}>{proxyStatus?.configured ? 'Proxy active' : 'Direct connection'}</Badge>}
+      >
+        <form onSubmit={(e) => void onSaveProxy(e)} data-testid="yt-proxy-card">
+          <Input
+            value={proxyText}
+            onChange={(e) => setProxyText(e.target.value)}
+            placeholder="socks5://user:pass@host:1080 or http://host:8080"
+            spellCheck={false}
+            autoComplete="off"
+            data-testid="yt-proxy-input"
+          />
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button type="submit" size="sm" disabled={proxyBusy || !proxyText.trim()} data-testid="yt-proxy-save">
+              {proxyBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Save proxy'}
+            </Button>
+            {proxyStatus?.configured && proxyStatus.source === 'saved' && (
+              <Button type="button" size="sm" variant="ghost" disabled={proxyBusy} onClick={() => void onRemoveProxy()} data-testid="yt-proxy-remove">Remove proxy</Button>
+            )}
+          </div>
+          {proxyStatus?.configured && (
+            <p className="mt-2 text-[11px] leading-relaxed text-muted">
+              Active proxy: <span className="font-mono text-ink">{proxyStatus.proxy}</span>
+              {proxyStatus.source === 'env' ? ' (set by the server environment)' : ''}.
+              {proxyStatus.updatedAt ? ` Saved ${new Date(proxyStatus.updatedAt * 1000).toLocaleDateString()}.` : ''} Retry the song in the room after saving.
+            </p>
+          )}
         </form>
       </SectionCard>
     </div>
@@ -1065,7 +1319,7 @@ export function SettingsModal() {
       data-testid="full-settings-page"
     >
       {/* Left settings navigation */}
-      <aside className="flex w-[232px] shrink-0 flex-col justify-between overflow-y-auto border-r border-white/[0.06] bg-[#0A0C0A] px-4 py-7">
+      <aside className="flex w-[196px] shrink-0 flex-col justify-between overflow-y-auto border-r border-white/[0.06] bg-[#0A0C0A] px-3 py-5 sm:px-4 sm:py-7 xl:w-[232px]">
         <div>
           <p className="px-3 pb-3 text-[10px] font-semibold uppercase tracking-wider text-muted/70">User settings</p>
           <nav className="space-y-1" aria-label="Settings sections">
@@ -1110,15 +1364,10 @@ export function SettingsModal() {
 
       {/* Main content column */}
       <div className="min-w-0 flex-1 overflow-y-auto" data-testid="settings-content-scroll">
-        <div className="mx-auto w-full max-w-[780px] px-8 py-10">
+        <div className="mx-auto w-full max-w-[780px] px-4 py-6 sm:px-8 sm:py-10">
           <div className="mb-6 flex items-start justify-between gap-4">
             <h2 className="text-xl font-bold tracking-tight text-ink">{titles[tab]}</h2>
-            <button onClick={close} className="group flex flex-col items-center gap-1 text-muted hover:text-ink" aria-label="Close settings" data-testid="close-settings-button">
-              <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.03] transition-colors group-hover:border-accent/50">
-                <X className="h-5 w-5" />
-              </span>
-              <span className="text-[9px] font-bold tracking-wider">ESC</span>
-            </button>
+            <SettingsCloseButton onClose={close} label="Close settings" testId="close-settings-button" />
           </div>
 
           {tab === 'voice' && <VoiceVideoSettings />}

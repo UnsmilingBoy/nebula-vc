@@ -21,12 +21,7 @@ import { UserContextMenuHost } from '@/components/user/UserContextMenu';
 import { ChatLightbox } from '@/components/chat/ChatLightbox';
 import { getClient } from '@/services/runtime';
 import { ConnectionGate } from '@/components/ConnectionGate';
-
-function isTypingTarget() {
-  const el = document.activeElement;
-  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-    || el instanceof HTMLSelectElement || (el instanceof HTMLElement && el.isContentEditable);
-}
+import { isTypingTarget } from '@/lib/utils';
 
 export default function App() {
   const booting = useStore((s) => s.booting);
@@ -115,7 +110,7 @@ export default function App() {
 
   if (booting) {
     return (
-      <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-bg text-ink">
+      <div className="flex h-full w-full flex-col overflow-hidden bg-bg text-ink">
         <TitleBar />
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center">
           <div className="relative mb-5 flex h-24 w-24 items-center justify-center">
@@ -132,7 +127,7 @@ export default function App() {
 
   if (connectionError) {
     return (
-      <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-bg text-ink">
+      <div className="flex h-full w-full flex-col overflow-hidden bg-bg text-ink">
         <TitleBar />
         <ConnectionGate />
         <ToastHost />
@@ -141,7 +136,7 @@ export default function App() {
   }
 
   return (
-    <div className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-bg/10 text-ink">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-bg/10 text-ink">
       <TitleBar />
       <PersistentPlayer />
       <NowPlayingWidget />
@@ -192,7 +187,7 @@ function ToastHost() {
           transition={{ duration: reduceEffects ? 0 : 0.2 }}
           role="status"
           aria-live="polite"
-          className={`fixed z-[120] flex max-w-[min(520px,90vw)] items-center gap-2 rounded-panel border px-4 py-2.5 text-xs shadow-float backdrop-blur-xl ${stageOpen ? 'right-4 top-16' : 'bottom-24 left-1/2 -translate-x-1/2'} ${
+          className={`fixed z-[120] flex max-w-[min(520px,calc(var(--app-vw)*0.9))] items-center gap-2 rounded-panel border px-4 py-2.5 text-xs shadow-float backdrop-blur-xl ${stageOpen ? 'right-4 top-16' : 'bottom-24 left-1/2 -translate-x-1/2'} ${
             toast.tone === 'error' ? 'border-danger/35 bg-danger/20 text-ink' : toast.tone === 'success' ? 'border-accent/40 bg-accent/15 text-ink' : 'border-white/[0.07] bg-surface/95 text-ink'
           }`}
         >

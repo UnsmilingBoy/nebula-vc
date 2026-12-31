@@ -81,7 +81,7 @@ export function ScreenShareModal() {
         aria-labelledby="screen-share-title"
         data-state="open"
         data-testid="screen-share-modal"
-        className="flex max-h-[min(760px,92vh)] w-full max-w-2xl flex-col overflow-hidden rounded-panel border border-white/[0.09] bg-[#141714] shadow-float"
+        className="flex max-h-[min(760px,calc(var(--app-vh)*0.92))] w-full max-w-2xl flex-col overflow-hidden rounded-panel border border-white/[0.09] bg-[#141714] shadow-float"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4">

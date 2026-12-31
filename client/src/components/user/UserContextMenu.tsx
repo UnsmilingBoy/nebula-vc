@@ -7,7 +7,7 @@ import { useStore } from '@/store/useStore';
 import { getClient } from '@/services/runtime';
 import { Avatar } from '@/components/ui/avatar';
 import { Tip } from '@/components/ui/tooltip';
-import { cn } from '@/lib/utils';
+import { cn, uiScale, appViewport } from '@/lib/utils';
 import type { User as ModelUser } from '@/types/models';
 
 export function openUserMenuAt(x: number, y: number, u: { userId: string; username?: string; displayName: string; avatarUrl?: string; accentColor?: string; isGuest?: boolean; roomId?: string }) {
@@ -78,9 +78,14 @@ function ContextMenuCard({ menu }: { menu: ActiveMenu }) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    // The menu sits inside the zoomed page: convert screen pixels to app layout pixels.
+    const scale = uiScale();
+    const { width: vw, height: vh } = appViewport();
     const rect = el.getBoundingClientRect();
-    const x = Math.max(8, Math.min(menu.x, window.innerWidth - rect.width - 10));
-    const y = Math.max(48, Math.min(menu.y, window.innerHeight - rect.height - 10));
+    const width = rect.width / scale;
+    const height = rect.height / scale;
+    const x = Math.max(8, Math.min(menu.x / scale, vw - width - 10));
+    const y = Math.max(48, Math.min(menu.y / scale, vh - height - 10));
     setPos({ x, y });
   }, [menu.x, menu.y]);
 

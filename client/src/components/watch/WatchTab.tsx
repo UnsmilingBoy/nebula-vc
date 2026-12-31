@@ -1,11 +1,14 @@
-import { useRef, useState, useEffect } from 'react';
-import { Play, Pause, SkipForward, Search, Link2, Loader2, ThumbsDown, Volume2, VolumeX, Trash2, Music, ListPlus, ExternalLink, Radio, Rewind, FastForward, Repeat, Repeat1, Shuffle, Download, ArrowUpToLine } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Play, Pause, SkipForward, Search, Link2, Loader2, ThumbsDown, Trash2, Music, ListPlus, ExternalLink, Radio, Rewind, FastForward, Repeat, Repeat1, Shuffle, Download, ArrowUpToLine, PictureInPicture2, X } from 'lucide-react';
 import { useStore } from '@/store/useStore';
 import { getClient } from '@/services/runtime';
 import { Button } from '@/components/ui/button';
 import { Tip, TipLines } from '@/components/ui/tooltip';
 import { formatDuration, cn } from '@/lib/utils';
-import { resumeMusicAudio, retryMusicAudio } from '@/components/music/PersistentPlayer';
+import { resumeMusicAudio } from '@/components/music/PersistentPlayer';
+import {
+  useMusicPlayback, MusicSeekSlider, MusicVolumeControl, MusicErrorBox, MusicTapButton, downloadCurrentTrack,
+} from '@/components/music/music-shared';
 import { formatHotkey } from '@/services/hotkeys';
 import type { BotSearchResponse, BotState, SearchResultItem } from '@/types/models';
 
@@ -19,24 +22,16 @@ const GENRE_CHIPS = [
 ];
 
 export function WatchTab() {
-  const activeRoomId = useStore((s) => s.activeRoomId);
-  const rooms = useStore((s) => s.rooms);
+  const {
+    activeRoomId, botState, current, zone, isPlaying,
+    musicNeedsTap, isConverting, mp3Error, liveExpectedMs, durationMs,
+    repeatMode, shuffleOn, musicThumbnails, showToast,
+    togglePlay, next, cycleRepeat, toggleShuffle, seekTo,
+  } = useMusicPlayback();
   const hotkeys = useStore((s) => s.hotkeys);
-  const botState = useStore((s) => (s.activeRoomId ? s.botByRoom[s.activeRoomId] : undefined));
-  const showToast = useStore((s) => s.showToast);
-  const watchVolume = useStore((s) => s.watchVolume);
-  const setWatchVolume = useStore((s) => s.setWatchVolume);
-  const watchMuted = useStore((s) => s.watchMuted);
-  const setWatchMuted = useStore((s) => s.setWatchMuted);
-  const audioLoading = useStore((s) => s.musicAudioLoading);
-  const audioError = useStore((s) => s.musicAudioError);
-  const needsTap = useStore((s) => s.musicNeedsTap);
-  const mp3Status = useStore((s) => s.mp3Status);
-  const musicThumbnails = useStore((s) => s.musicThumbnails);
   const controlMusic = useStore((s) => s.controlMusic);
-
-  const current = botState?.currentItem || null;
-  const zone = rooms.find((r) => r.id === activeRoomId);
+  const playerOpen = useStore((s) => s.playerOpen);
+  const setPlayerOpen = useStore((s) => s.setPlayerOpen);
   const playPauseKey = formatHotkey(hotkeys.musicPlayPause);
 
   const [query, setQuery] = useState('');
@@ -45,17 +40,7 @@ export function WatchTab() {
   const [searchResult, setSearchResult] = useState<BotSearchResponse | null>(null);
   const [searchRan, setSearchRan] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
-  const [seekValue, setSeekValue] = useState<number | null>(null);
-  const [nowTick, setNowTick] = useState(Date.now());
-  const receivedAt = useRef(Date.now());
   const searchCache = useRef(new Map<string, BotSearchResponse>());
-
-  useEffect(() => { receivedAt.current = Date.now(); }, [botState]);
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
 
   const applyBotState = (st: BotState) => {
     useStore.setState((s) => ({ botByRoom: { ...s.botByRoom, [st.roomId]: st } }));
@@ -162,50 +147,37 @@ export function WatchTab() {
     applyBotState(await getClient().voteSkip(activeRoomId));
   };
 
-  const onDownload = async () => {
+  const onDownload = () => {
     if (!activeRoomId || !current) return;
-    try {
-      if (current.sourceType === 'youtube') {
-        const status = await getClient().getMP3Status(activeRoomId, current.id);
-        if (status.state === 'error') {
-          showToast(status.message || 'Audio conversion failed for this track.', 'error');
-          return;
-        }
-        if (status.state !== 'ready') {
-          showToast('Audio is still being prepared. Try again in a moment.', 'info');
-          return;
-        }
-      }
-      const res = await getClient().getBotAudioUrl(activeRoomId, current.id, false);
-      const url = `${res.url}${res.url.includes('?') ? '&' : '?'}download=1`;
-      window.open(url, '_blank', 'noopener');
-    } catch {
-      showToast('Audio download is not ready yet.', 'info');
-    }
+    void downloadCurrentTrack(activeRoomId, current, showToast);
   };
 
-  const liveExpectedMs = (botState?.positionMs || 0) + (botState?.isPlaying ? Math.max(0, nowTick - receivedAt.current) : 0);
-  const displayPos = Math.max(0, seekValue ?? liveExpectedMs);
-  const durationMs = (current?.durationSeconds || 0) * 1000;
-  const repeatMode = botState?.repeatMode || 'off';
-  const shuffleOn = Boolean(botState?.shuffle);
-  const mp3Failed = mp3Status?.state === 'error';
-  const isConverting = Boolean(
-    current?.sourceType === 'youtube'
-    && !audioError && !mp3Failed
-    && (!mp3Status || mp3Status.state === 'idle' || mp3Status.state === 'queued' || mp3Status.state === 'converting' || audioLoading),
-  );
-  const mp3Error = audioError || (mp3Failed ? mp3Status?.message || 'Could not prepare audio for this track.' : null);
+  const displayPos = Math.max(0, liveExpectedMs);
   const repeatLabel = repeatMode === 'off' ? 'Off' : repeatMode === 'all' ? 'All' : 'One';
   const nextRepeat = repeatMode === 'off' ? 'repeat all tracks' : repeatMode === 'all' ? 'repeat this track' : 'turn repeat off';
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto" data-testid="mp3-music-panel">
-      <div className="flex shrink-0 items-center justify-between border-b border-white/[0.07] px-3.5 py-2">
-        <span className="truncate text-[11px] text-muted">
+    <div className="flex h-full min-w-0 flex-col overflow-y-auto" data-testid="mp3-music-panel">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] px-3.5 py-2">
+        <span className="min-w-0 truncate text-[11px] text-muted">
           {zone ? <>Shared in <span className="font-medium text-ink">{zone.name}</span></> : 'Join a room to share music'}
         </span>
-        {botState?.queue.length ? <span className="text-[10px] text-muted">{botState.queue.length} queued</span> : null}
+        <div className="flex shrink-0 items-center gap-2">
+          {botState?.queue.length ? <span className="text-[10px] text-muted">{botState.queue.length} queued</span> : null}
+          <Tip content={playerOpen ? 'Hide the floating player overlay' : current ? 'Show the floating player overlay' : 'Play a track to show the floating player'} wrapTrigger={!current && !playerOpen}>
+            <button
+              type="button"
+              onClick={() => setPlayerOpen(!playerOpen)}
+              disabled={!current && !playerOpen}
+              aria-pressed={playerOpen}
+              className={cn('flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-[10px] font-medium transition-colors disabled:opacity-40', playerOpen ? 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/20' : 'border-white/[0.08] bg-white/[0.03] text-muted hover:border-accent/40 hover:text-ink')}
+              data-testid="music-player-overlay-toggle"
+            >
+              {playerOpen ? <X className="h-3 w-3" /> : <PictureInPicture2 className="h-3 w-3" />}
+              {playerOpen ? 'Hide player' : 'Show player'}
+            </button>
+          </Tip>
+        </div>
       </div>
 
       <div className="shrink-0 px-3 pt-2.5">
@@ -233,17 +205,10 @@ export function WatchTab() {
             <>
               {durationMs ? (
                 <div className="mt-3">
-                  <input
-                    type="range" min={0} max={durationMs} step={1000}
-                    value={Math.min(displayPos, durationMs)}
-                    onChange={(e) => setSeekValue(Number(e.target.value))}
-                    onPointerUp={() => { if (seekValue !== null) void controlMusic('seek', { positionMs: seekValue }); setSeekValue(null); }}
-                    onKeyUp={() => { if (seekValue !== null) void controlMusic('seek', { positionMs: seekValue }); setSeekValue(null); }}
-                    className="h-1.5 w-full cursor-pointer" aria-label="Playback position"
-                  />
+                  <MusicSeekSlider positionMs={displayPos} durationMs={durationMs} onSeek={seekTo} className="h-1.5" />
                   <div className="flex justify-between text-[10px] text-muted">
                     <span>{formatDuration(displayPos)} / {formatDuration(durationMs)}</span>
-                    <span>{botState?.isPlaying ? 'Playing' : 'Paused'}</span>
+                    <span>{isPlaying ? 'Playing' : 'Paused'}</span>
                   </div>
                 </div>
               ) : (
@@ -267,15 +232,15 @@ export function WatchTab() {
 
               <div className="mt-2.5 flex items-center gap-1.5">
                 <div className="flex-1">
-                  <Tip content={botState?.isPlaying ? 'Pause music for the room' : 'Play music for the room'} shortcut={playPauseKey}>
-                    <Button size="sm" variant="secondary" className="w-full px-2" onClick={() => { if (!botState?.isPlaying) void resumeMusicAudio(); void controlMusic(botState?.isPlaying ? 'pause' : 'play'); }}>
-                      {botState?.isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                      {botState?.isPlaying ? 'Pause' : 'Play'}
+                  <Tip content={isPlaying ? 'Pause music for the room' : 'Play music for the room'} shortcut={playPauseKey}>
+                    <Button size="sm" variant="secondary" className="w-full px-2" onClick={togglePlay}>
+                      {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                      {isPlaying ? 'Pause' : 'Play'}
                     </Button>
                   </Tip>
                 </div>
                 <Tip content="Next track">
-                  <Button size="sm" variant="outline" className="px-2.5" onClick={() => void controlMusic('next')} aria-label="Next track"><SkipForward className="h-3.5 w-3.5" /></Button>
+                  <Button size="sm" variant="outline" className="shrink-0 px-2.5" onClick={next} aria-label="Next track"><SkipForward className="h-3.5 w-3.5" /></Button>
                 </Tip>
                 <Tip content={<TipLines title="Vote to skip" detail={`${botState?.skipVotes || 0} of ${botState?.skipNeeded || 1} votes. A majority skips the track for everyone.`} />}>
                   <Button size="sm" variant="outline" className="px-2" onClick={onVoteSkip} aria-label="Vote to skip">
@@ -284,10 +249,10 @@ export function WatchTab() {
                 </Tip>
               </div>
 
-              <div className="mt-2 grid grid-cols-4 gap-1.5">
+              <div className="mt-2 grid grid-cols-2 gap-1.5">
                 <Tip content={`Repeat: ${repeatLabel}. Click to ${nextRepeat}.`}>
                   <button
-                    onClick={() => void controlMusic('repeat')}
+                    onClick={cycleRepeat}
                     aria-pressed={repeatMode !== 'off'}
                     className={cn('flex h-8 w-full items-center justify-center gap-1 rounded-md border text-[10px] font-medium transition-colors', repeatMode !== 'off' ? 'border-accent/40 bg-accent/15 text-accent' : 'border-white/[0.06] bg-white/[0.02] text-muted hover:text-ink')}
                     aria-label={`Repeat mode ${repeatMode}`} data-testid="music-repeat-btn"
@@ -298,7 +263,7 @@ export function WatchTab() {
                 </Tip>
                 <Tip content={shuffleOn ? 'Shuffle is on. Click to restore queue order.' : 'Shuffle the upcoming queue'}>
                   <button
-                    onClick={() => void controlMusic('shuffle', { shuffle: !shuffleOn })}
+                    onClick={toggleShuffle}
                     aria-pressed={shuffleOn}
                     className={cn('flex h-8 w-full items-center justify-center gap-1 rounded-md border text-[10px] font-medium transition-colors', shuffleOn ? 'border-accent/40 bg-accent/15 text-accent' : 'border-white/[0.06] bg-white/[0.02] text-muted hover:text-ink')}
                     aria-label={shuffleOn ? 'Turn shuffle off' : 'Turn shuffle on'} data-testid="music-shuffle-btn"
@@ -328,20 +293,8 @@ export function WatchTab() {
             </>
           )}
 
-          {needsTap && current && (
-            <button onClick={() => void resumeMusicAudio()} className="mt-2.5 w-full rounded-lg bg-accent/15 px-3 py-2 text-xs font-medium text-accent hover:bg-accent/25">
-              Tap to enable sound
-            </button>
-          )}
-          {mp3Error && (
-            <div className="mt-2.5 rounded-lg bg-danger/10 px-2.5 py-2 text-[11px] leading-relaxed text-danger" data-testid="music-error-box">
-              <p>{mp3Error}</p>
-              <div className="mt-1.5 flex items-center gap-3">
-                <button onClick={() => retryMusicAudio(true)} className="font-semibold text-accent underline hover:no-underline">Retry</button>
-                <button onClick={() => void controlMusic('next')} className="font-medium text-ink/80 underline hover:text-ink">Skip track</button>
-              </div>
-            </div>
-          )}
+          {musicNeedsTap && current && <MusicTapButton className="mt-2.5" />}
+          {mp3Error && <MusicErrorBox message={mp3Error} testId="music-error-box" className="mt-2.5" />}
           {current?.sourceType === 'youtube' && (
             <a href={`https://www.youtube.com/watch?v=${current.sourceId}`} target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex items-center gap-1 text-[11px] text-muted hover:text-accent">
               <ExternalLink className="h-3 w-3" /> Open on YouTube
@@ -349,15 +302,7 @@ export function WatchTab() {
           )}
         </div>
 
-        <div className="mt-2 flex items-center gap-2 rounded-lg bg-white/[0.03] px-2.5 py-1.5">
-          <Tip content={watchMuted ? 'Unmute music' : 'Mute music'}>
-            <button onClick={() => setWatchMuted(!watchMuted)} className="text-muted hover:text-accent" aria-label={watchMuted ? 'Unmute music' : 'Mute music'}>
-              {watchMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-            </button>
-          </Tip>
-          <input type="range" min={0} max={1} step={0.05} value={watchVolume} onChange={(e) => setWatchVolume(Number(e.target.value))} className="h-1 flex-1 cursor-pointer" aria-label="Music volume" title={`Music volume: ${Math.round(watchVolume * 100)}%`} />
-          <span className="w-9 text-right text-[10px] text-muted">{Math.round(watchVolume * 100)}%</span>
-        </div>
+        <MusicVolumeControl ariaLabel="Music volume" className="mt-2 rounded-lg bg-white/[0.03] px-2.5 py-1.5" />
       </div>
 
       <div className="mt-2.5 border-t border-white/[0.07] px-3 pt-2.5">
@@ -409,16 +354,16 @@ export function WatchTab() {
                       </div>
                     </div>
                     <div className="mt-1.5 flex items-center gap-1.5">
-                      <button onClick={() => void onPlayNow(item)} disabled={adding !== null} data-testid={`play-now-${item.id}`} className="flex h-8 flex-1 items-center justify-center gap-1 rounded-md bg-accent/15 text-[11px] font-medium text-accent hover:bg-accent/25 disabled:opacity-40">
-                        {adding === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} Play now
+                      <button onClick={() => void onPlayNow(item)} disabled={adding !== null} data-testid={`play-now-${item.id}`} className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md bg-accent/15 px-1.5 text-[11px] font-medium text-accent hover:bg-accent/25 disabled:opacity-40">
+                        {adding === item.id ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" /> : <Play className="h-3 w-3 shrink-0" />} Play now
                       </button>
                       <Tip content="Play next, right after the current track" wrapTrigger={adding !== null}>
-                        <button onClick={() => void onQueueItem(item, true)} disabled={adding !== null} className="flex h-8 items-center gap-1 rounded-md border border-white/[0.07] px-2 text-[11px] text-muted hover:text-ink disabled:opacity-40" aria-label="Play next">
-                          <ArrowUpToLine className="h-3.5 w-3.5" /> Next
+                        <button onClick={() => void onQueueItem(item, true)} disabled={adding !== null} className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-white/[0.07] px-2 text-[11px] text-muted hover:text-ink disabled:opacity-40" aria-label="Play next">
+                          <ArrowUpToLine className="h-3.5 w-3.5 shrink-0" /> Next
                         </button>
                       </Tip>
                       <Tip content="Add to the end of the queue" wrapTrigger={adding !== null}>
-                        <button onClick={() => void onQueueItem(item, false)} disabled={adding !== null} className="flex h-8 w-8 items-center justify-center rounded-md border border-white/[0.07] text-muted hover:text-ink disabled:opacity-40" aria-label="Add to queue">
+                        <button onClick={() => void onQueueItem(item, false)} disabled={adding !== null} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/[0.07] text-muted hover:text-ink disabled:opacity-40" aria-label="Add to queue">
                           <ListPlus className="h-3.5 w-3.5" />
                         </button>
                       </Tip>

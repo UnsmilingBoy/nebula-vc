@@ -182,7 +182,7 @@ export function ProfileModal() {
 
   return (
     <Dialog open={open} onOpenChange={(v) => { setModal('profile', v); if (!v) useStore.setState({ profileUser: null }); }}>
-      <DialogContent className="w-[min(540px,calc(100vw-32px))] p-5">
+      <DialogContent className="w-[min(540px,calc(var(--app-vw)-32px))] p-5">
         <DialogHeader className="pr-8">
           <DialogTitle className="flex items-center gap-2"><UserRound className="h-4 w-4 text-accent" /> {own ? 'Profile' : profileUser?.displayName || 'Profile'}</DialogTitle>
           <DialogDescription className="text-xs">@{own ? user?.username : profileUser?.username}</DialogDescription>

@@ -8,6 +8,10 @@ import './styles/index.css';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TooltipProvider } from './components/ui/tooltip';
+import { applyUiZoom } from './store/useStore';
+
+// Apply the saved interface scale before the first paint to avoid a flash at 100%.
+try { applyUiZoom(Number(localStorage.getItem('nebula.uiZoom') || '100')); } catch { /* ignore */ }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

@@ -2,7 +2,10 @@ import type {
   AuthResponse, BotSearchResponse, BotState, DMThread, GifSearchResponse, MP3Status, Message, MessageAttachment, PresencePatch,
   Room, Server, ServerEmote, ServerMember, SessionInfo, User, VoiceTokenResponse,
 } from '@/types/models';
-import type { BotControlAction, BotControlOpts, NebulaClient, RealtimeConnection, RealtimeHandlers } from './types';
+import type {
+  AdminCacheClearResult, AdminLogsResult, AdminOverview, AdminServerInfo, BotControlAction, BotControlOpts,
+  NebulaClient, RealtimeConnection, RealtimeHandlers, YouTubeProxyStatus,
+} from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -255,6 +258,32 @@ export class HttpNebulaClient implements NebulaClient {
   }
   listAllServers() {
     return this.raw<{ items: Server[] }>('/admin/servers').then((r) => r.items || []);
+  }
+  getYouTubeProxy() {
+    return this.raw<YouTubeProxyStatus>('/admin/youtube-proxy');
+  }
+  saveYouTubeProxy(proxy: string) {
+    return this.raw<YouTubeProxyStatus>('/admin/youtube-proxy', { method: 'PUT', body: JSON.stringify({ proxy }) });
+  }
+  deleteYouTubeProxy() {
+    return this.raw<YouTubeProxyStatus>('/admin/youtube-proxy', { method: 'DELETE' });
+  }
+  getAdminOverview() {
+    return this.raw<AdminOverview>('/admin/overview');
+  }
+  getAdminLogs(opts?: { limit?: number; level?: string; q?: string }) {
+    const params = new URLSearchParams();
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    if (opts?.level) params.set('level', opts.level);
+    if (opts?.q) params.set('q', opts.q);
+    const qs = params.toString();
+    return this.raw<AdminLogsResult>(`/admin/logs${qs ? `?${qs}` : ''}`);
+  }
+  getAdminServersOverview() {
+    return this.raw<{ items: AdminServerInfo[] }>('/admin/server-overview').then((r) => r.items || []);
+  }
+  clearMP3Cache() {
+    return this.raw<AdminCacheClearResult>('/admin/cache/mp3', { method: 'DELETE' });
   }
 
   listRooms(serverId: string) {

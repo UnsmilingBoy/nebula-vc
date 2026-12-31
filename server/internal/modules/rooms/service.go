@@ -91,8 +91,11 @@ func (s *Service) CanViewServer(ctx context.Context, serverID, userID string) (b
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, apperror.ErrNotFound("Server")
 	}
-	if err != nil || public {
-		return true, err
+	if err != nil {
+		return false, err
+	}
+	if public {
+		return true, nil
 	}
 	var member bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM server_members WHERE server_id=$1 AND user_id=$2)`, serverID, userID).Scan(&member); err != nil {

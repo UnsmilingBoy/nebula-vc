@@ -16,6 +16,7 @@ import (
 
 	"nebula/server/internal/config"
 	"nebula/server/internal/platform/db"
+	"nebula/server/internal/platform/logbuf"
 )
 
 func main() {
@@ -29,7 +30,8 @@ func main() {
 		os.Exit(0)
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logBuf := logbuf.New(2000)
+	logger := slog.New(logbuf.NewHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}), logBuf))
 	slog.SetDefault(logger)
 
 	cfg, err := config.Load()
@@ -73,7 +75,7 @@ func main() {
 	}
 	defer rdb.Close()
 
-	r := buildRouter(routerDeps{cfg: cfg, pool: pool, rdb: rdb, logger: logger, ctx: ctx})
+	r := buildRouter(routerDeps{cfg: cfg, pool: pool, rdb: rdb, logger: logger, logBuf: logBuf, ctx: ctx})
 
 	srv := &http.Server{
 		Addr:              strings.Join([]string{cfg.Host, ":" + itoa(cfg.Port)}, ""),

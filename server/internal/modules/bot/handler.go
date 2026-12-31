@@ -132,6 +132,52 @@ func (h *Handler) AudioURL(w http.ResponseWriter, r *http.Request) {
 	apperror.WriteJSON(w, http.StatusOK, resp)
 }
 
+func (h *Handler) requireSuperuser(w http.ResponseWriter, r *http.Request) bool {
+	p, _ := middleware.PrincipalFrom(r.Context())
+	if !h.svc.IsSuperuser(r.Context(), p.UserID) {
+		apperror.WriteError(w, r, apperror.ErrForbidden("Only a superuser can change the music proxy."))
+		return false
+	}
+	return true
+}
+
+func (h *Handler) YouTubeProxy(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSuperuser(w, r) {
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, h.svc.YouTubeProxyStatus())
+}
+
+func (h *Handler) SaveYouTubeProxy(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSuperuser(w, r) {
+		return
+	}
+	var req struct {
+		Proxy string `json:"proxy"`
+	}
+	if !middleware.DecodeJSON(w, r, &req, 8<<10) {
+		return
+	}
+	st, err := h.svc.SaveYouTubeProxy(req.Proxy)
+	if err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, st)
+}
+
+func (h *Handler) DeleteYouTubeProxy(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSuperuser(w, r) {
+		return
+	}
+	st, err := h.svc.DeleteYouTubeProxy()
+	if err != nil {
+		apperror.WriteError(w, r, err)
+		return
+	}
+	apperror.WriteJSON(w, http.StatusOK, st)
+}
+
 func (h *Handler) MP3Status(w http.ResponseWriter, r *http.Request) {
 	roomID, ok := h.allowed(w, r)
 	if !ok {

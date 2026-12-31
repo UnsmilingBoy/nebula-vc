@@ -400,16 +400,20 @@ func (s *Service) cleanupMP3Cache(protect string) {
 	}
 }
 
-// mp3Attempts are the yt-dlp extraction strategies tried in order. Client names
-// are valid for yt-dlp 2026.x; the first attempt uses yt-dlp's own defaults.
-func (s *Service) mp3Attempts() [][]string {
+// ytClientAttempts are the yt-dlp extraction strategies tried in order. Client
+// names are valid for yt-dlp 2026.x; the first attempt uses yt-dlp's own
+// defaults. When YouTube refuses anonymous server IPs with its bot check, the
+// embedded/TV/mobile clients are sometimes still served; cookies fix the rest.
+func ytClientAttempts() [][]string {
 	return [][]string{
 		{},
-		{"--extractor-args", "youtube:player_client=web_safari,tv,web_embedded", "--impersonate", "chrome"},
-		{"--extractor-args", "youtube:player_client=android_vr,ios,mweb", "--impersonate", "chrome"},
-		{"--extractor-args", "youtube:player_client=web_embedded,web_safari,tv_simply"},
+		{"--extractor-args", "youtube:player_client=web_embedded"},
+		{"--extractor-args", "youtube:player_client=android_vr,tv_simply,web_embedded"},
+		{"--extractor-args", "youtube:player_client=web_safari,mweb,ios", "--impersonate", "chrome"},
 	}
 }
+
+func (s *Service) mp3Attempts() [][]string { return ytClientAttempts() }
 
 func (s *Service) runMP3Job(videoID string, job *mp3Job) {
 	defer func() {
@@ -524,6 +528,9 @@ func (s *Service) runMP3Job(videoID string, job *mp3Job) {
 	msg := "YouTube conversion failed. Try another track."
 	if lastErr != nil && strings.TrimSpace(lastErr.Error()) != "" {
 		msg = lastErr.Error()
+	}
+	if isYouTubeBotCheck(msg) {
+		msg = withYouTubeBotCheckHint(msg)
 	}
 	s.failMP3Job(videoID, job, errors.New(msg))
 }
@@ -730,6 +737,28 @@ func summarizeYTDLPError(stderrText string, runErr error) string {
 	return chosen
 }
 
+// isYouTubeBotCheck reports whether yt-dlp was refused by YouTube's sign-in /
+// bot gate (typical for anonymous requests from data-center IPs).
+func isYouTubeBotCheck(s string) bool {
+	l := strings.ToLower(s)
+	return strings.Contains(l, "confirm you're not a bot") ||
+		strings.Contains(l, "confirm you\u2019re not a bot") ||
+		strings.Contains(l, "sign in to confirm")
+}
+
+// withYouTubeBotCheckHint appends an actionable fix to the raw yt-dlp error.
+func withYouTubeBotCheckHint(msg string) string {
+	const hint = " YouTube is blocking this server's IP. Set a proxy in Settings → Superuser → Music playback, then retry."
+	if strings.Contains(msg, "Settings → Superuser") {
+		return msg
+	}
+	msg = strings.TrimSpace(msg)
+	if r := []rune(msg); len(r) > 400 {
+		msg = string(r[:400]) + "…"
+	}
+	return msg + hint
+}
+
 // cleanYTDLPError keeps compatibility with older call sites/tests.
 func cleanYTDLPError(err error) string {
 	if err == nil {
@@ -750,6 +779,8 @@ func (s *Service) mp3YTDLPArgs(attemptDir, videoID, ffmpegPath string, extra ...
 	args = append(args, qjsArgs()...)
 	args = append(args, "-f", "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio[acodec!=none]/bestaudio/best")
 	args = append(args, extra...)
+	args = append(args, s.cookiesArgs()...)
+	args = append(args, s.proxyArgs()...)
 	args = append(args, extraYTDLPArgs()...)
 	// --no-simulate + --print: emit one metadata line while still downloading and
 	// converting. Title/thumbnail are JSON-encoded so any characters are safe.
@@ -805,7 +836,7 @@ func stripUnsupportedFlag(args []string, stderrText string) ([]string, string, b
 func optionTakesValue(flag string) bool {
 	switch flag {
 	case "--js-runtimes", "--impersonate", "--extractor-args", "--extractor-retries", "--retries", "--fragment-retries",
-		"--ffmpeg-location", "--audio-format", "--audio-quality", "--socket-timeout",
+		"--ffmpeg-location", "--audio-format", "--audio-quality", "--socket-timeout", "--cookies",
 		"--sleep-requests", "--ca-certificates", "--print", "--format", "--output", "--user-agent", "--proxy":
 		return true
 	}

@@ -110,9 +110,13 @@ Notes:
 - Python/FFmpeg bot worker is omitted to stay well inside 1 GB RAM. LiveKit TURN stays on loopback/TURN range above.
 - MP3-only YouTube music: user picks music from YouTube search -> server converts it to real MP3 files (yt-dlp + bundled static
   ffmpeg + QuickJS) cached on disk (/data/mp3 volume) and serves audio/mpeg with Range seek to all listeners in the room.
-  Zero YouTube iframes / video bytes -> no YouTube captcha or sign-in prompts. Optional .env overrides:
+  YouTube blocks many server IPs with "Sign in to confirm you're not a bot". Fix: sign in as superuser in the app, open
+  Settings -> Superuser -> Music playback, and save a proxy URL (http://, https:// or socks5://, with optional user:pass).
+  The server saves it on the mp3data volume as /data/mp3/yt-proxy.txt and passes it to yt-dlp as --proxy. Optional .env
+  override: YT_PROXY=socks5://user:pass@host:1080 (takes priority over the saved proxy). Other optional overrides:
   SUPERUSER_USERNAMES=yourusername (instance superuser who can grant admin/member roles on any server),
-  YT_DLP_EXTRA_ARGS="--cookies /path/to/cookies.txt" (mount cookie file too), PIPED_API_URLS="https://pipedapi.example.org".
+  YT_COOKIES_FILE=/data/cookies.txt (mounted cookies.txt), PIPED_API_URLS=.
+- Updating an existing install: unpack over the folder (keep .env and volumes), then run ./start.sh.
 - Desktop app: connect to https://YOUR_PUBLIC_DOMAIN (NOT :8080 and NOT the rtc. subdomain).
 TXT
 

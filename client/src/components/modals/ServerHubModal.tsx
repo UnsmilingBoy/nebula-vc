@@ -46,7 +46,7 @@ export function ServerHubModal() {
 
   return (
     <Dialog open={open} onOpenChange={(v) => setModal('serverHub', v)}>
-      <DialogContent className="w-[min(600px,calc(100vw-32px))]">
+      <DialogContent className="w-[min(600px,calc(var(--app-vw)-32px))]">
         <DialogHeader>
           <DialogTitle>Servers</DialogTitle>
           <DialogDescription>Browse public servers or enter an invite code.</DialogDescription>

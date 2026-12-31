@@ -44,10 +44,25 @@ export function applyAccentTheme(color: string) {
   } catch { /* ignore */ }
 }
 
+export const RIGHT_PANEL_MIN_WIDTH = 240;
+export const RIGHT_PANEL_MAX_WIDTH = 560;
+export const RIGHT_PANEL_DEFAULT_WIDTH = 300;
+
+export function clampRightWidth(width: number): number {
+  if (!Number.isFinite(width)) return RIGHT_PANEL_DEFAULT_WIDTH;
+  return Math.round(Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, width)));
+}
+
+/**
+ * Applies the interface scale to the whole document. Zooming <html> (not #root)
+ * scales portaled UI too (dialogs, tooltips, player overlay) and keeps fixed
+ * elements anchored to the viewport. --app-vw / --app-vh compensate viewport
+ * units for the zoom.
+ */
 export function applyUiZoom(zoomPct: number) {
   try {
-    const el = document.getElementById('root');
-    if (el) (el.style as CSSStyleDeclaration & { zoom?: string }).zoom = String(zoomPct / 100);
+    const z = Math.max(50, Math.min(200, zoomPct)) / 100;
+    document.documentElement.style.setProperty('--ui-zoom', String(z));
   } catch { /* ignore */ }
 }
 
@@ -127,6 +142,8 @@ interface StoreState {
   leftCollapsed: boolean;
   rightOpen: boolean;
   rightTab: 'chat' | 'watch';
+  rightWidth: number;
+  playerOpen: boolean;
   reduceEffects: boolean;
   volume: number;
   watchVolume: number;
@@ -214,6 +231,8 @@ interface StoreState {
   previewSoundCue: (kind: SoundCueKind) => void;
   setAccentTheme: (color: string) => void;
   setUiZoom: (zoom: number) => void;
+  setRightWidth: (width: number) => void;
+  setPlayerOpen: (open: boolean) => void;
   setPlayerPos: (pos: { x: number; y: number } | null) => void;
   loadMembers: (serverId?: string) => Promise<void>;
   setMemberRole: (serverId: string, userId: string, role: 'admin' | 'member') => Promise<boolean>;
@@ -358,6 +377,16 @@ function removeParticipantFromRooms(rooms: Room[], roomId: string, userId: strin
   return rooms.map((r) => (r.id === roomId ? { ...r, participants: r.participants.filter((p) => p.userId !== userId) } : r));
 }
 
+// Adds a server to the sidebar list, or merges updated fields into the existing entry.
+// Needed for guests visiting a private server: /servers never lists it.
+function upsertServerInList(list: Server[], srv: Server): Server[] {
+  const idx = list.findIndex((s) => s.id === srv.id);
+  if (idx === -1) return [...list, srv];
+  const next = list.slice();
+  next[idx] = { ...list[idx], ...srv };
+  return next;
+}
+
 export const useStore = create<StoreState>((set, get) => {
   function persistPref(key: string, val: string) {
     try { localStorage.setItem(key, val); } catch { /* ignore */ }
@@ -478,8 +507,14 @@ export const useStore = create<StoreState>((set, get) => {
         void getClient().listMembers(sid).then((members) => set({ members })).catch(() => {});
       }
       const tid = payload.targetUserId || payload.userId;
-      if (!tid || tid === state.user?.id) {
-        void getClient().listServers().then((servers) => set({ servers })).catch(() => {});
+      if (!tid || tid === state.user?.id || (sid && sid === state.activeServerId)) {
+        void getClient().listServers().then((fresh) => {
+          const ids = new Set(fresh.map((s) => s.id));
+          const activeId = get().activeServerId;
+          // Keep an ephemeral visited private server (guests) that /servers does not list.
+          const kept = get().servers.filter((s) => !ids.has(s.id) && s.id === activeId);
+          set({ servers: kept.length ? [...fresh, ...kept] : fresh });
+        }).catch(() => {});
       }
       if (payload.removed && tid === state.user?.id && sid === state.activeServerId) {
         notify('You were removed from a server you were viewing.', 'info');
@@ -600,6 +635,8 @@ export const useStore = create<StoreState>((set, get) => {
     leftCollapsed: localStorage.getItem('nebula.leftCollapsed') === '1',
     rightOpen: true,
     rightTab: (localStorage.getItem('nebula.rightTab') as 'chat' | 'watch') || 'chat',
+    rightWidth: clampRightWidth(Number(localStorage.getItem('nebula.rightWidth')) || RIGHT_PANEL_DEFAULT_WIDTH),
+    playerOpen: localStorage.getItem('nebula.playerOpen') !== '0',
     reduceEffects: localStorage.getItem('nebula.reduceEffects') === '1',
     volume: Number(localStorage.getItem('nebula.volume') || '0.8'),
     watchVolume: Number(localStorage.getItem('nebula.watchVolume') || '0.7'),
@@ -831,6 +868,15 @@ export const useStore = create<StoreState>((set, get) => {
     },
     setAccentTheme: (color) => { persistPref(ACCENT_THEME_KEY, color); applyAccentTheme(color); set({ accentTheme: color }); },
     setUiZoom: (zoom) => { persistPref('nebula.uiZoom', String(zoom)); applyUiZoom(zoom); set({ uiZoom: zoom }); },
+    setRightWidth: (width) => {
+      const clamped = clampRightWidth(width);
+      persistPref('nebula.rightWidth', String(clamped));
+      set({ rightWidth: clamped });
+    },
+    setPlayerOpen: (open) => {
+      persistPref('nebula.playerOpen', open ? '1' : '0');
+      set({ playerOpen: open });
+    },
     setPlayerPos: (pos) => {
       if (pos) persistPref('nebula.playerPos', JSON.stringify(pos));
       else { try { localStorage.removeItem('nebula.playerPos'); } catch { /* ignore */ } }
@@ -1044,7 +1090,7 @@ export const useStore = create<StoreState>((set, get) => {
         try {
           const res = await getClient().visitServer(found.id, code);
           await getClient().listRooms(found.id);
-          set({ servers: get().servers.map((sv) => (sv.id === found.id ? { ...res.server } : sv)) });
+          set({ servers: upsertServerInList(get().servers, res.server) });
           await loadServerData(found.id);
           set({ viewMode: 'map', serverHubInvite: '', openModal: { ...get().openModal, serverHub: false } });
           await enterInitialRoom();

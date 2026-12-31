@@ -51,7 +51,7 @@ export function AuthModal() {
 
   return (
     <Dialog open={open} onOpenChange={(v) => setModal('auth', v)}>
-      <DialogContent className="w-[min(480px,calc(100vw-32px))]">
+      <DialogContent className="w-[min(480px,calc(var(--app-vw)-32px))]">
         <DialogHeader>
           <div className="flex items-center gap-2">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/15 text-accent"><Zap className="h-5 w-5" /></span>

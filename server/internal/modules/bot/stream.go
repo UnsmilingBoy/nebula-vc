@@ -201,25 +201,13 @@ func (s *Service) resolveYouTubeAudio(ctx context.Context, videoID string, force
 				return cached, nil
 			}
 		}
-		attempts := [][]string{
-			// 1. Standard yt-dlp clients + QuickJS n-challenge solver.
-			{},
-			// 2. Safari/TV/embedded clients + Chrome TLS impersonation.
-			{"--extractor-args", "youtube:player_client=web_safari,tv,web_embedded", "--impersonate", "chrome"},
-			// 3. Mobile clients + impersonation.
-			{"--extractor-args", "youtube:player_client=android_vr,ios,mweb", "--impersonate", "chrome"},
-			// 4. Embedded clients without impersonation.
-			{"--extractor-args", "youtube:player_client=web_embedded,web_safari,tv_simply"},
-		}
+		attempts := ytClientAttempts()
 		var lastErr error
 		for i, extra := range attempts {
 			if ctx.Err() != nil {
 				return (*resolvedAudio)(nil), ctx.Err()
 			}
-			budget := 16 * time.Second
-			if i == 0 {
-				budget = 18 * time.Second
-			}
+			budget := 25 * time.Second
 			ra, err := s.ytdlpAudioAttempt(ctx, videoID, budget, extra...)
 			if err == nil && ra != nil && ra.URL != "" {
 				s.writeAudioCache(context.Background(), videoID, ra)

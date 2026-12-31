@@ -429,7 +429,7 @@ export function ChatComposer({
       {picker && (
         <div
           className={cn(
-            'absolute bottom-full z-50 mb-2 w-[332px] max-w-[calc(100vw-24px)] overflow-hidden rounded-panel border border-white/[0.09] bg-surface/98 shadow-float backdrop-blur-xl',
+            'absolute bottom-full z-50 mb-2 w-[332px] max-w-[calc(var(--app-vw)-24px)] overflow-hidden rounded-panel border border-white/[0.09] bg-surface/98 shadow-float backdrop-blur-xl',
             popoverAlign === 'right' ? 'right-0' : 'left-0',
           )}
           role="dialog"

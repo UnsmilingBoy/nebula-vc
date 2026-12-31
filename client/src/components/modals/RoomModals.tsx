@@ -39,7 +39,7 @@ export function RoomModal() {
 
   return (
     <Dialog open={open} onOpenChange={(v) => setModal('room', v)}>
-      <DialogContent className="w-[min(460px,calc(100vw-32px))]">
+      <DialogContent className="w-[min(460px,calc(var(--app-vw)-32px))]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><PlusCircle className="h-5 w-5 text-accent" /> New planet</DialogTitle>
           <DialogDescription>A main voice room plus three moons for smaller groups. The surface hears all moons; each moon hears only itself.</DialogDescription>
@@ -123,10 +123,10 @@ export function MembersModal() {
 
   return (
     <Dialog open={open} onOpenChange={(v) => setModal('members', v)}>
-      <DialogContent className="w-[min(500px,calc(100vw-32px))]">
+      <DialogContent className="w-[min(500px,calc(var(--app-vw)-32px))]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Users className="h-5 w-5 text-accent" /> Server members {items.length ? <span className="text-xs font-normal text-muted">({items.length})</span> : null}</DialogTitle>
-          <DialogDescription>People with a permanent membership here. Admins manage settings, roles and planets.</DialogDescription>
+          <DialogDescription>People with a permanent membership here, plus guests visiting right now. Admins manage settings, roles and planets.</DialogDescription>
         </DialogHeader>
         {error && <p className="rounded-lg bg-amber-400/10 p-2.5 text-xs text-amber-200">{error}</p>}
         <div className="max-h-80 space-y-1.5 overflow-y-auto">
@@ -135,24 +135,24 @@ export function MembersModal() {
             return (
               <div key={m.userId} className="flex items-center gap-3 rounded-control border border-white/[0.04] bg-white/[0.02] p-2" data-testid={`member-modal-row-${m.username}`}>
                 <button
-                  onContextMenu={(e) => { e.preventDefault(); openUserMenuAt(e.clientX, e.clientY, { ...m, isGuest: false }); }}
+                  onContextMenu={(e) => { e.preventDefault(); openUserMenuAt(e.clientX, e.clientY, { ...m, isGuest: Boolean(m.isGuest) }); }}
                   onClick={() => {
                     setModal('members', false);
                     getClient().getUser(m.userId).then((u) => useStore.getState().openProfile(u)).catch(() => {
-                      useStore.getState().openProfile({ id: m.userId, username: m.username, displayName: m.displayName, avatarUrl: m.avatarUrl, accentColor: m.accentColor, customStatus: m.customStatus, bannerUrl: '', bio: '', pronouns: '', isGuest: false, lastSeenAt: new Date().toISOString(), createdAt: new Date().toISOString() });
+                      useStore.getState().openProfile({ id: m.userId, username: m.username, displayName: m.displayName, avatarUrl: m.avatarUrl, accentColor: m.accentColor, customStatus: m.customStatus, bannerUrl: '', bio: '', pronouns: '', isGuest: Boolean(m.isGuest), lastSeenAt: new Date().toISOString(), createdAt: new Date().toISOString() });
                     });
                   }}
                   className="flex min-w-0 flex-1 items-center gap-3 text-left"
                   title="View profile (right-click for options)"
                 >
-                  <Avatar name={m.displayName} avatarUrl={m.avatarUrl} accentColor={m.accentColor} size="sm" />
+                  <Avatar name={m.displayName} avatarUrl={m.avatarUrl} accentColor={m.accentColor} size="sm" isGuest={Boolean(m.isGuest)} />
                   <div className="min-w-0">
                     <p className="truncate text-xs font-medium text-ink">{m.displayName} <span className="font-normal text-muted">@{m.username}</span></p>
-                    <p className="truncate text-[11px] text-muted">{m.isOwner ? 'Server creator' : m.customStatus || 'Member'}</p>
+                    <p className="truncate text-[11px] text-muted">{m.isOwner ? 'Server creator' : m.role === 'guest' ? 'Guest · visiting now' : m.customStatus || 'Member'}</p>
                   </div>
                 </button>
                 {locked ? (
-                  <Badge tone={m.role === 'admin' ? 'accent' : 'neutral'}>{m.role === 'admin' ? 'Admin' : 'Member'}</Badge>
+                  <Badge tone={m.role === 'admin' ? 'accent' : 'neutral'}>{m.role === 'admin' ? 'Admin' : m.role === 'guest' ? 'Guest' : 'Member'}</Badge>
                 ) : (
                   <select
                     value={m.role === 'admin' ? 'admin' : 'member'}
@@ -215,7 +215,7 @@ export function StartDMModal() {
 
   return (
     <Dialog open={open} onOpenChange={(v) => setModal('startDM', v)}>
-      <DialogContent className="w-[min(480px,calc(100vw-32px))]">
+      <DialogContent className="w-[min(480px,calc(var(--app-vw)-32px))]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><UserPlus className="h-5 w-5 text-accent" /> New direct message</DialogTitle>
           <DialogDescription>Select one person for a private chat, or several to start a group.</DialogDescription>

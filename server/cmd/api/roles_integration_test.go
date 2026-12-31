@@ -20,6 +20,7 @@ import (
 
 	"nebula/server/internal/config"
 	"nebula/server/internal/platform/db"
+	"nebula/server/internal/platform/logbuf"
 )
 
 func TestRolesAndSuperuserIntegration(t *testing.T) {
@@ -28,7 +29,8 @@ func TestRolesAndSuperuserIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	logger := slog.New(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	logBuf := logbuf.New(200)
+	logger := slog.New(logbuf.NewHandler(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelInfo}), logBuf))
 
 	mr, err := miniredis.Run()
 	if err != nil {
@@ -75,7 +77,7 @@ func TestRolesAndSuperuserIntegration(t *testing.T) {
 		LiveKitAPIKey: "lk_test", LiveKitAPISecret: "lk_secret_0123456789abcdef", LiveKitPublicURL: "ws://localhost:7880",
 		CORSAllowedOrigins: []string{"http://localhost:5173"}, UploadDir: t.TempDir(), SeedDemoData: false,
 	}
-	srv := httptest.NewServer(buildRouter(routerDeps{cfg: cfg, pool: pool, rdb: rdb, logger: logger, ctx: ctx}))
+	srv := httptest.NewServer(buildRouter(routerDeps{cfg: cfg, pool: pool, rdb: rdb, logger: logger, logBuf: logBuf, ctx: ctx}))
 	defer srv.Close()
 
 	call := func(method, path, token string, body any) (int, map[string]any) {
@@ -267,5 +269,38 @@ func TestRolesAndSuperuserIntegration(t *testing.T) {
 	_, shuf := call("POST", "/api/v1/rooms/"+roomID+"/bot/control", tokB, map[string]any{"action": "shuffle"})
 	if shuf["shuffle"] != true {
 		t.Fatalf("shuffle toggle failed: %v", shuf)
+	}
+
+	// Admin panel: overview, logs, server overview, MP3 cache clear, superuser-only access.
+	logger.Warn("admin panel integration marker", "probe", "ok")
+	if code, ov := call("GET", "/api/v1/admin/overview", tokA, nil); code != 200 || ov["health"].(map[string]any)["databaseOk"] != true {
+		t.Fatalf("admin overview failed: %d %v", code, ov)
+	} else if counts := ov["counts"].(map[string]any); counts["usersTotal"].(float64) < 3 || counts["servers"].(float64) < 1 {
+		t.Fatalf("unexpected admin counts: %v", counts)
+	}
+	if code, _ := call("GET", "/api/v1/admin/overview", tokB, nil); code != 403 {
+		t.Fatalf("non-superuser overview should 403, got %d", code)
+	}
+	if code, _ := call("GET", "/api/v1/admin/overview", "", nil); code != 401 {
+		t.Fatalf("anonymous overview should 401, got %d", code)
+	}
+	if code, lg := call("GET", "/api/v1/admin/logs?limit=20&level=warn&q=marker", tokA, nil); code != 200 {
+		t.Fatalf("admin logs failed: %d %v", code, lg)
+	} else if items := lg["items"].([]any); len(items) != 1 || items[0].(map[string]any)["msg"] != "admin panel integration marker" {
+		t.Fatalf("expected marker log entry, got %v", items)
+	}
+	if code, _ := call("GET", "/api/v1/admin/logs", tokB, nil); code != 403 {
+		t.Fatalf("non-superuser logs should 403, got %d", code)
+	}
+	if code, sv := call("GET", "/api/v1/admin/server-overview", tokA, nil); code != 200 || len(sv["items"].([]any)) < 1 {
+		t.Fatalf("admin server overview failed: %d %v", code, sv)
+	} else if first := sv["items"].([]any)[0].(map[string]any); first["ownerUsername"] == "" || first["roomCount"].(float64) < 1 {
+		t.Fatalf("unexpected server overview entry: %v", first)
+	}
+	if code, cl := call("DELETE", "/api/v1/admin/cache/mp3", tokA, nil); code != 200 {
+		t.Fatalf("admin cache clear failed: %d %v", code, cl)
+	}
+	if code, _ := call("DELETE", "/api/v1/admin/cache/mp3", tokB, nil); code != 403 {
+		t.Fatalf("non-superuser cache clear should 403, got %d", code)
 	}
 }
